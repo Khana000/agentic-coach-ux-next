@@ -182,6 +182,54 @@ test("plan items are normalised: wording first, past dates dropped, labels clean
   assert.deepEqual(normalisePlanItems("not an array", SAT), []);
 });
 
+// ---- D12: an edited / stored due date wins over re-resolving relative wording ----
+import * as planDates from "../lib/action-plan.ts";
+
+const MON_30_NOV = "2026-11-30"; // Monday: "next Friday" = Fri 11 Dec
+
+test("D12: restoring a plan keeps the stored (edited) due date instead of re-resolving 'next Friday'", () => {
+  const stored = [{ id: "a1", activity: "Book a 1:1 with Sam", dueDate: "2026-12-10", time: null, durationMinutes: null, dateText: "next Friday" }];
+  const [restored] = normalisePlanItems(stored, MON_30_NOV, { restore: true });
+  assert.equal(restored.dueDate, "2026-12-10"); // the user's edit (Thu 10 Dec), not 11 Dec
+  // A fresh model plan still resolves the wording deterministically (unchanged behaviour).
+  const [fresh] = normalisePlanItems(stored, MON_30_NOV);
+  assert.equal(fresh.dueDate, "2026-12-11");
+});
+
+test("D12: relative wording is resolved once at creation, so restoring on a later day does not shift it", () => {
+  const [created] = normalisePlanItems([{ activity: "Send the agenda", dateText: "tomorrow" }], MON_30_NOV);
+  assert.equal(created.dueDate, "2026-12-01");
+  // Restored on Fri 4 Dec: "tomorrow" must stay Tue 1 Dec (it is now in the past, but it is what was agreed).
+  const [restored] = normalisePlanItems([created], "2026-12-04", { restore: true });
+  assert.equal(restored.dueDate, "2026-12-01");
+  assert.equal(restored.dateText, "tomorrow"); // wording kept for display only
+});
+
+test("D12: restore never resurrects a cleared date from old wording, and rejects malformed stored dates", () => {
+  const [cleared] = normalisePlanItems([{ activity: "Book a 1:1 with Sam", dueDate: null, dateText: "next Friday" }], MON_30_NOV, { restore: true });
+  assert.equal(cleared.dueDate, null);
+  const [bad] = normalisePlanItems([{ activity: "Book a 1:1 with Sam", dueDate: "2026-02-31", dateText: "tomorrow" }], MON_30_NOV, { restore: true });
+  assert.equal(bad.dueDate, null);
+  // Still sanitises: safety signposting is dropped and the list is capped on restore too.
+  assert.deepEqual(normalisePlanItems([{ activity: "Call Samaritans on 116 123", dueDate: "2026-12-01" }], MON_30_NOV, { restore: true }), []);
+});
+
+test("D12: editing the due date drops the relative wording so it cannot be re-applied", () => {
+  const item = { id: "a1", activity: "Book a 1:1 with Sam", dueDate: "2026-12-11", time: null, durationMinutes: null, dateText: "next Friday" };
+  const edited = planDates.editPlanItem(item, { dueDate: "2026-12-10" });
+  assert.equal(edited.dueDate, "2026-12-10");
+  assert.equal(edited.dateText, undefined);
+  assert.equal("dateText" in edited, false);
+  // Editing other fields keeps the wording; the original item is not mutated.
+  assert.equal(planDates.editPlanItem(item, { time: "09:30" }).dateText, "next Friday");
+  assert.equal(item.dateText, "next Friday");
+  // Clearing the date also clears the wording.
+  assert.equal(planDates.editPlanItem(item, { dueDate: null }).dateText, undefined);
+  // Full round trip: edit -> store -> restore on a later day keeps the edit.
+  const [back] = normalisePlanItems(JSON.parse(JSON.stringify([edited])), "2026-12-03", { restore: true });
+  assert.equal(back.dueDate, "2026-12-10");
+});
+
 test("safety signposting is never a plan item", () => {
   const signposting = [
     "Call Samaritans on 116 123", "Raise it with HR or your People team", "Contact Acas for advice", "Book an appointment with your GP",

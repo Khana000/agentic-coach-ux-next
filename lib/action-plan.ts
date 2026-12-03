@@ -224,12 +224,33 @@ const cleanActivity = (raw: string) =>
     .trim()
     .slice(0, 200);
 
+export type NormalisePlanOptions = {
+  /** True when loading a plan the browser saved earlier: stored due dates are authoritative (see below). */
+  restore?: boolean;
+};
+
+/**
+ * Applies a coachee edit to a plan item. Changing (or clearing) the due date drops `dateText`: the relative wording
+ * ("next Friday") described the old date and must never be used to overwrite what the coachee picked.
+ */
+export const editPlanItem = (item: PlanItem, patch: Partial<PlanItem>): PlanItem => {
+  const next: PlanItem = { ...item, ...patch };
+  if ("dueDate" in patch && patch.dueDate !== item.dueDate) delete next.dateText;
+  return next;
+};
+
 /**
  * Validates and normalises plan items from the chat API (LLM JSON) or any untrusted source:
  * cleans the activity text, keeps a valid due date (not in the past) or resolves one from the date wording,
  * reads time/duration, drops safety signposting, de-duplicates and caps the list.
+ *
+ * Fresh plans (default): date wording is resolved against `today` first (models often miscount weekdays).
+ * Restored/stored plans (`{ restore: true }`): the plan was already resolved when it was created and may since have
+ * been edited by the coachee, so a valid stored `dueDate` is kept exactly as saved (even if it is now in the past)
+ * and `dateText` is display-only: it is never re-resolved, so an edited date does not revert and "tomorrow" does not
+ * drift to a later day. A stored `null` date stays null (the coachee cleared it, or it never had one).
  */
-export const normalisePlanItems = (raw: unknown, today: string): PlanItem[] => {
+export const normalisePlanItems = (raw: unknown, today: string, options: NormalisePlanOptions = {}): PlanItem[] => {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const items: PlanItem[] = [];
@@ -244,10 +265,15 @@ export const normalisePlanItems = (raw: unknown, today: string): PlanItem[] => {
     const dateText = String(record.dateText ?? record.timeline ?? record.when ?? "").trim().slice(0, 80);
     // The date wording is resolved deterministically first (models often miscount weekdays), then a valid
     // ISO date from the source, then any date mentioned in the activity itself. Past dates are dropped.
-    const llmDate = isIsoDate(record.dueDate) && (record.dueDate as string) >= today ? (record.dueDate as string) : null;
-    const fromText = resolveDueDate(dateText, today);
-    let dueDate = fromText ?? llmDate ?? resolveDueDate(rawActivity, today);
-    if (dueDate && dueDate < today) dueDate = null;
+    let dueDate: string | null;
+    if (options.restore) {
+      dueDate = isIsoDate(record.dueDate) ? (record.dueDate as string) : null;
+    } else {
+      const llmDate = isIsoDate(record.dueDate) && (record.dueDate as string) >= today ? (record.dueDate as string) : null;
+      const fromText = resolveDueDate(dateText, today);
+      dueDate = fromText ?? llmDate ?? resolveDueDate(rawActivity, today);
+      if (dueDate && dueDate < today) dueDate = null;
+    }
     const time = isTime(record.time) ? (record.time as string) : parseTimeOfDay(dateText);
     const rawDuration = Number(record.durationMinutes ?? record.duration);
     const durationMinutes =

@@ -17,6 +17,7 @@ import { Textarea } from "../components/ui/textarea";
 import { isSafetyKind, isSafetyReplyMessage, type SafetyKind } from "../lib/safety-reply";
 import {
   buildPlanIcs,
+  editPlanItem,
   formatDueDate,
   googleCalendarUrl,
   londonToday,
@@ -876,7 +877,7 @@ export default function HomePage() {
 
   const updatePlanItem = (index: number, patch: Partial<PlanItem>) => {
     const current = planDraftRef.current ?? [];
-    const next = current.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item));
+    const next = current.map((item, itemIndex) => (itemIndex === index ? editPlanItem(item, patch) : item));
     setPlanDraft(next);
     setPlanFeedback(null);
   };
@@ -1268,7 +1269,7 @@ export default function HomePage() {
           setUsername(snapshot.authenticatedBetaUsername);
         }
         if (Array.isArray(snapshot.planDraft) && snapshot.planDraft.length > 0) {
-          const restoredPlan = normalisePlanItems(snapshot.planDraft, londonToday());
+          const restoredPlan = normalisePlanItems(snapshot.planDraft, londonToday(), { restore: true });
           setPlanDraft(restoredPlan.length ? restoredPlan : null);
           setPlanConfirmed(Boolean(snapshot.planConfirmed) && restoredPlan.length > 0);
         }
@@ -2725,7 +2726,9 @@ export default function HomePage() {
           : { role: "assistant", content: assistantText };
         const updatedMessages = [...nextMessages, assistantMessage];
         // Structured plan (never sent with safety replies): show it in the Action Hub for review before confirming.
-        const planItems = !safety && data?.plan ? normalisePlanItems(data.plan.items, londonToday()) : [];
+        // The server already resolved the wording against today (Europe/London) when it built the plan, so its dates are
+        // authoritative here: re-resolving dateText on the client could contradict them (D12).
+        const planItems = !safety && data?.plan ? normalisePlanItems(data.plan.items, londonToday(), { restore: true }) : [];
         if (planItems.length > 0) {
           setPlanDraft(planItems);
           setPlanConfirmed(false);
