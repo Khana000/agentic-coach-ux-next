@@ -5,12 +5,12 @@ import { errorPayload, parseChatMessages, readJsonBody, successOf } from "../../
 import { looksLikeSafetyReply } from "../../../lib/safety-reply";
 import {
   addDays,
-  applyStatedSchedule,
+  applyCoacheeDates,
   extractPlanItemsFromPlanText,
-  extractStatedSchedule,
   formatPlanDueShort,
   londonToday,
   normalisePlanItems,
+  PLAN_DATE_BINDING_RULE,
   resolveDueDate,
   rewritePlanTextDates,
   type PlanItem
@@ -1056,6 +1056,7 @@ const buildStructuredPlan = async (options: {
                 "Use the actions in PLAN (at most 6), in order, each a short behaviour-specific activity without owner/timeline labels.",
                 "dateText is the due-date wording copied exactly from PLAN (for example 'Fri 20 Nov' or 'next Friday'); do not rewrite it.",
                 "Prefer any date, time or duration the coachee stated in the conversation over the coach's suggestion.",
+                PLAN_DATE_BINDING_RULE,
                 "Use null when no date or time was given. Never invent a time.",
                 "Never include crisis, medical, mental-health or HR-referral signposting as an action."
               ].join("\n")
@@ -1081,8 +1082,8 @@ const buildStructuredPlan = async (options: {
             if (textDate) item.dueDate = textDate;
           });
           // Coachee-stated relative dates (tomorrow / next Friday) win over calendar dates the model invented.
-          const stated = extractStatedSchedule(messages, today);
-          return { items: applyStatedSchedule(items, stated), today, source: "model-json" };
+          // A single stated date ("1:1 by next Friday") is bound to the item it qualifies, not left to the model.
+          return { items: applyCoacheeDates(items, messages, today), today, source: "model-json" };
         }
       } else {
         console.error(`[chat] plan JSON request failed: ${response.status}`);
@@ -1094,7 +1095,7 @@ const buildStructuredPlan = async (options: {
     }
   }
 
-  const items = applyStatedSchedule(extractPlanItemsFromPlanText(planText, today), extractStatedSchedule(messages, today));
+  const items = applyCoacheeDates(extractPlanItemsFromPlanText(planText, today), messages, today);
   return items.length > 0 ? { items, today, source: "plan-text" } : null;
 };
 
@@ -1436,6 +1437,7 @@ export async function POST(request: Request) {
     planRequested
       ? "- Base the actions on what the coachee said they would do in this conversation. Summarise their own commitments; do not invent unrelated topics. Never include crisis, medical or HR-referral signposting as actions."
       : "Keep the conversation focused on the coachee's goal.",
+    ...(planRequested ? [`- ${PLAN_DATE_BINDING_RULE}`] : []),
     planRequested ? "## First Step" : "Do not mention the word SMART.",
     planRequested
       ? "- One sentence for what to do in the next 24 hours."
@@ -1495,6 +1497,7 @@ export async function POST(request: Request) {
     "## Focus Plan",
     `- Exactly 3 action bullets, each one line: the action, then ", due: <day>". If the coachee gave relative dates (for example "tomorrow", "within the next 24 hours", "next Friday"), copy that wording exactly into due: and use each stated date once, in the order they gave it. Do not convert those phrases to a calendar date yourself. Only if they did not give dates, propose realistic dates within the next two weeks using the calendar (for example "due: ${formatPlanDueShort(resolveDueDate("next Friday", todayLondon) ?? todayLondon)}"). Today is ${todayLondonLabel} (Europe/London). Calendar: ${buildDateTable(todayLondon, 15)}. Add a time only if the coachee gave one.`,
     "- Base the actions on what the coachee said in this conversation. Never include crisis, medical or HR-referral signposting as actions.",
+    `- ${PLAN_DATE_BINDING_RULE}`,
     "## First Step",
     "- One sentence for what to do in the next 24 hours.",
     "Keep it between 90 and 170 words. UK English. Do not ask exploratory questions or add a closing question."

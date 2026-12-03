@@ -385,3 +385,87 @@ test("recipient validation (server-side)", () => {
   assert.equal(isRecipientAllowed("a@gmail.com", "company.com"), false);
   assert.equal(isRecipientAllowed("a@evilcompany.com", "company.com"), false);
 });
+
+// ---- D13: a single stated date binds to the plan item it qualifies ("1:1 by next Friday") ----
+import * as planBind from "../lib/action-plan.ts";
+
+const MON_30_NOV_D13 = "2026-11-30"; // Monday: "next Friday" = Fri 11 Dec, "this Friday" = Fri 4 Dec
+const wrongModelItems = () => [
+  { id: "a1", activity: "Book a 1:1 with Sam to agree the meeting rules", dueDate: "2026-12-04", time: null, durationMinutes: null, dateText: "Fri 4 Dec" },
+  { id: "a2", activity: "Send the agenda to the team before each meeting", dueDate: "2026-12-04", time: null, durationMinutes: null, dateText: "Fri 4 Dec" },
+  { id: "a3", activity: "Follow up with my senior manager on the decisions", dueDate: "2026-12-04", time: null, durationMinutes: null, dateText: "Fri 4 Dec" },
+  { id: "a4", activity: "Write down the one decision to confirm at the end of the next meeting", dueDate: "2026-12-01", time: null, durationMinutes: null, dateText: "next Friday" }
+];
+
+test("D13: 'a 1:1 by next Friday' dates the 1:1 as Friday of next week (11 Dec), not this Friday (4 Dec)", () => {
+  const messages = [
+    { role: "user", content: "My senior manager says our team meetings drift." },
+    { role: "assistant", content: "What would you try?" },
+    { role: "user", content: "Let's do a 1:1 by next Friday. Please create the plan." }
+  ];
+  const items = planBind.applyCoacheeDates(wrongModelItems(), messages, MON_30_NOV_D13);
+  assert.equal(items[0].dueDate, "2026-12-11");
+  assert.equal(items[0].dueDate, resolveDueDate("next Friday", MON_30_NOV_D13)); // same helper, same convention
+  assert.equal(items[0].dateText, "next Friday");
+  // The other items keep their own dates.
+  assert.equal(items[1].dueDate, "2026-12-04");
+  assert.equal(items[2].dueDate, "2026-12-04");
+  assert.equal(items[3].dueDate, "2026-12-01");
+});
+
+test("D13: the phrase is not left attached to an item it does not qualify", () => {
+  const messages = [{ role: "user", content: "1:1 by next Friday" }];
+  const items = planBind.applyCoacheeDates(wrongModelItems(), messages, MON_30_NOV_D13);
+  assert.equal(items[3].dateText, undefined); // the First Step line had been given 'next Friday' by the model
+  assert.equal(items[3].dueDate, "2026-12-01");
+  assert.equal(items.filter((item) => item.dateText === "next Friday").length, 1);
+});
+
+test("D13: binds by the words around the date phrase (either side) and ignores filler verbs", () => {
+  const items = [
+    { id: "a1", activity: "Share the project summary with my director", dueDate: null, time: null, durationMinutes: null },
+    { id: "a2", activity: "Book a 1:1 with Sam", dueDate: null, time: null, durationMinutes: null }
+  ];
+  const a = planBind.applyCoacheeDates(items, [{ role: "user", content: "I'll send the summary to my director next Monday." }], MON_30_NOV_D13);
+  assert.deepEqual(a.map((item) => item.dueDate), ["2026-12-07", null]);
+  const b = planBind.applyCoacheeDates(items, [{ role: "user", content: "By next Friday, I'll have the one-to-one with Sam." }], MON_30_NOV_D13);
+  assert.deepEqual(b.map((item) => item.dueDate), [null, "2026-12-11"]);
+});
+
+test("D13: ambiguous, wording-free or narrative date mentions change nothing", () => {
+  const base = wrongModelItems();
+  for (const content of [
+    "by next Friday", // no words saying what it qualifies
+    "My senior manager said on Friday that the meetings drift", // narrative about the past, not a commitment
+    "Last week the meetings overran, it was Monday", // past
+    "Sort the meeting by next Friday" // matches three items equally: ambiguous
+  ]) {
+    const out = planBind.applyCoacheeDates(base, [{ role: "user", content }], MON_30_NOV_D13);
+    assert.deepEqual(out.map((item) => item.dueDate), base.map((item) => item.dueDate), content);
+  }
+});
+
+test("D13: a later message about the same item wins; a listed schedule is still assigned in order", () => {
+  const items = wrongModelItems();
+  const later = planBind.applyCoacheeDates(
+    items,
+    [
+      { role: "user", content: "I'll book the 1:1 tomorrow" },
+      { role: "assistant", content: "Great." },
+      { role: "user", content: "Actually make the 1:1 next Friday" }
+    ],
+    MON_30_NOV_D13
+  );
+  assert.equal(later[0].dueDate, "2026-12-11");
+  const listed = planBind.applyCoacheeDates(
+    items,
+    [{ role: "user", content: "Dates: tomorrow, within the next 24 hours and next Friday" }],
+    MON_30_NOV_D13
+  );
+  assert.deepEqual(listed.slice(0, 3).map((item) => item.dueDate), ["2026-12-01", "2026-12-01", "2026-12-11"]);
+});
+
+test("D13: the prompts tell the model to keep each date phrase on its own item", () => {
+  assert.match(planBind.PLAN_DATE_BINDING_RULE, /one (stated )?date/i);
+  assert.match(planBind.PLAN_DATE_BINDING_RULE, /only on that action/i);
+});

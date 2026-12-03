@@ -386,6 +386,163 @@ export const applyStatedSchedule = (items: PlanItem[], stated: StatedDate[]): Pl
   });
 };
 
+// ---------- binding a single stated date to the item it qualifies ----------
+
+/** Prompt rule shared by the plan prompts: each stated date phrase belongs to one action only. */
+export const PLAN_DATE_BINDING_RULE =
+  'If the coachee gave one date for one action (for example "a 1:1 by next Friday"), put that exact wording in due: only on that action ' +
+  "(the one it qualifies), never on another action and never on the First Step. Other actions keep their own realistic dates.";
+
+const GENERIC_WORDS = new Set(
+  (
+    "a an and or but then the this that these those it its my me i ill id ive im we our you your to of for with by on in at from up out about " +
+    "is are be been being was were am do does did have has had will would can could should may might shall let lets us please also just so " +
+    "want need like going try aim plan book schedule arrange set hold make create send share write draft prepare get put add yes no ok okay " +
+    "next last this coming within until till before after each every one first step action actions meeting meetings"
+  ).split(" ")
+);
+// "meeting(s)" is generic here because most plan items mention it; the more specific words decide the match.
+
+const DATE_WORDS = new Set([...WEEKDAYS, ...MONTHS, "mon", "tue", "tues", "wed", "weds", "thu", "thur", "thurs", "fri", "sat", "sun", "tomorrow", "tmrw", "today", "tonight", "week", "weeks", "month", "months", "day", "days", "hour", "hours", "morning", "afternoon", "evening", "weekend", "eod"]);
+
+const NARRATIVE_PAST = /\b(said|says|told|tells|asked|mentioned|was|were|had|did|happened|gave|came|went|yesterday|ago|last)\b/i;
+
+const stemToken = (token: string) => {
+  let t = token;
+  if (t.length > 5 && t.endsWith("ing")) t = t.slice(0, -3);
+  else if (t.length > 4 && t.endsWith("ed")) t = t.slice(0, -2);
+  else if (t.length > 4 && t.endsWith("es")) t = t.slice(0, -2);
+  else if (t.length > 3 && t.endsWith("s")) t = t.slice(0, -1);
+  return t;
+};
+
+/** Content words of `text` (lower-case stems), with "1:1"/"one-to-one" folded into one token and filler dropped. */
+const contentTokens = (text: string): string[] =>
+  String(text ?? "")
+    .toLowerCase()
+    .replace(/[\u2018\u2019']/g, "")
+    .replace(/\b1\s*:\s*1\b|\bone[\s-]*to[\s-]*one\b|\bone[\s-]*on[\s-]*one\b|\b1[\s-]*to[\s-]*1\b/g, " 1to1 ")
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 1 && !/^\d+$/.test(token) && !GENERIC_WORDS.has(token) && !DATE_WORDS.has(token))
+    .map(stemToken);
+
+type BoundPhrase = { phrase: string; dueDate: string; tokens: string[]; rank: number };
+
+/** Date phrases the coachee tied to something, with the words (same clause, else the next/previous one) that describe it. */
+const boundPhrasesFromMessage = (text: string, today: string, rank: number): BoundPhrase[] => {
+  const out: BoundPhrase[] = [];
+  const pattern = new RegExp(STATED_DATE_PATTERN.source, "gi");
+  const sentenceEnds = /[.!?\n]+/g;
+  const sentences: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = sentenceEnds.exec(text)) !== null) {
+    sentences.push({ start: cursor, end: m.index });
+    cursor = m.index + m[0].length;
+  }
+  sentences.push({ start: cursor, end: text.length });
+  while ((m = pattern.exec(text)) !== null) {
+    const phrase = m[0].replace(/\s+/g, " ").trim();
+    const dueDate = resolveDueDate(phrase, today);
+    if (!dueDate) continue;
+    const sentence = sentences.find((s) => m!.index >= s.start && m!.index <= s.end);
+    if (!sentence) continue;
+    const sentenceText = text.slice(sentence.start, sentence.end);
+    if (NARRATIVE_PAST.test(sentenceText)) continue; // reported speech / past events are not commitments
+    // Clauses within the sentence, split on commas, semicolons and conjunctions.
+    const clauses: Array<{ start: number; end: number }> = [];
+    const splitter = /,|;|\band\b|\bthen\b|\bbut\b/gi;
+    let from = sentence.start;
+    let c: RegExpExecArray | null;
+    const body = text.slice(0, sentence.end);
+    splitter.lastIndex = sentence.start;
+    while ((c = splitter.exec(body)) !== null) {
+      clauses.push({ start: from, end: c.index });
+      from = c.index + c[0].length;
+    }
+    clauses.push({ start: from, end: sentence.end });
+    const at = clauses.findIndex((cl) => m!.index >= cl.start && m!.index <= cl.end);
+    const withoutPhrase = (cl: { start: number; end: number }) =>
+      text.slice(cl.start, cl.end).replace(new RegExp(STATED_DATE_PATTERN.source, "gi"), " ");
+    const order = [at, at + 1, at - 1].filter((i) => i >= 0 && i < clauses.length);
+    let tokens: string[] = [];
+    for (const i of order) {
+      tokens = contentTokens(withoutPhrase(clauses[i]));
+      if (tokens.length > 0) break;
+    }
+    out.push({ phrase, dueDate, tokens, rank });
+  }
+  return out;
+};
+
+/**
+ * Binds coachee-stated dates to the plan items they qualify. Used when the coachee gave ONE date (or one per
+ * sentence) rather than a listed schedule: "a 1:1 by next Friday" dates the 1:1 as Friday of next week, whatever
+ * date the model chose or whichever item it copied the phrase onto. A phrase binds only when exactly one item
+ * matches best on shared content words; ambiguous, wording-free or past-tense mentions change nothing.
+ * Dates come from resolveDueDate, so they follow the same convention as the rest of the plan.
+ */
+export const bindStatedDatesToItems = (
+  items: PlanItem[],
+  messages: Array<{ role?: string; content?: string }>,
+  today: string
+): PlanItem[] => {
+  if (!Array.isArray(items) || items.length === 0 || !isIsoDate(today)) return items;
+  const userTexts = (messages ?? [])
+    .filter((message) => message?.role === "user" && typeof message.content === "string" && message.content.trim())
+    .map((message) => message.content as string)
+    .slice(-6);
+  const phrases: BoundPhrase[] = [];
+  userTexts.forEach((text, index) => phrases.push(...boundPhrasesFromMessage(text, today, index))); // higher rank = more recent
+  if (phrases.length === 0) return items;
+
+  const itemTokens = items.map((item) => new Set(contentTokens(item.activity)));
+  type Candidate = { phraseIndex: number; itemIndex: number; score: number };
+  const candidates: Candidate[] = [];
+  phrases.forEach((bound, phraseIndex) => {
+    if (bound.tokens.length === 0) return;
+    const scores = items.map((_, itemIndex) => bound.tokens.filter((token) => itemTokens[itemIndex].has(token)).length);
+    const best = Math.max(...scores);
+    if (best < 1 || scores.filter((score) => score === best).length !== 1) return; // no match, or ambiguous
+    candidates.push({ phraseIndex, itemIndex: scores.indexOf(best), score: best });
+  });
+  candidates.sort((a, b) => b.score - a.score || phrases[b.phraseIndex].rank - phrases[a.phraseIndex].rank || b.phraseIndex - a.phraseIndex);
+
+  const boundItems = new Map<number, BoundPhrase>();
+  const usedPhrases = new Set<number>();
+  for (const candidate of candidates) {
+    if (boundItems.has(candidate.itemIndex) || usedPhrases.has(candidate.phraseIndex)) continue;
+    boundItems.set(candidate.itemIndex, phrases[candidate.phraseIndex]);
+    usedPhrases.add(candidate.phraseIndex);
+  }
+  if (boundItems.size === 0) return items;
+
+  const boundWording = new Set(Array.from(boundItems.values()).map((bound) => bound.phrase.toLowerCase()));
+  return items.map((item, index) => {
+    const bound = boundItems.get(index);
+    if (bound) return { ...item, dueDate: bound.dueDate, dateText: bound.phrase };
+    // The model sometimes copies the coachee's phrase onto an unrelated item (e.g. the First Step): drop that wording.
+    if (item.dateText && boundWording.has(item.dateText.trim().toLowerCase())) {
+      const { dateText: _dropped, ...rest } = item;
+      return rest;
+    }
+    return item;
+  });
+};
+
+/**
+ * Coachee-stated dates always beat model-chosen ones: a listed schedule ("tomorrow, within 24 hours and next Friday")
+ * is assigned in order, otherwise each single stated date is bound to the item it qualifies.
+ */
+export const applyCoacheeDates = (
+  items: PlanItem[],
+  messages: Array<{ role?: string; content?: string }>,
+  today: string
+): PlanItem[] => {
+  const stated = extractStatedSchedule(messages, today);
+  return stated.length > 0 ? applyStatedSchedule(items, stated) : bindStatedDatesToItems(items, messages, today);
+};
+
 /** Short due-date label used in plan markdown, e.g. "Fri 27 Nov". */
 export const formatPlanDueShort = (iso: string): string => {
   if (!isIsoDate(iso)) return "";
