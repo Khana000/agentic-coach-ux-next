@@ -6,9 +6,11 @@ import {
   CLINICAL_REPLY,
   CONDUCT_MARKER,
   CONDUCT_REPLY,
+  POLICY_REPLY,
   RISK_REPLY,
   detectBoundary,
   getBoundaryReply,
+  isHrPolicyIssue,
   normaliseForBoundary
 } from "../lib/server/boundary.ts";
 
@@ -55,7 +57,15 @@ test("risk reply escalates urgently and says it is not a therapy service", () =>
 });
 test("clinical reply signposts GP / NHS 111 / EAP and offers work-related coaching", () => {
   assert.ok(CLINICAL_REPLY.includes(BOUNDARY_MARKER));
-  for (const needle of ["GP", "NHS 111", "Employee Assistance Programme", "116 123", "work side"]) assert.ok(CLINICAL_REPLY.includes(needle), needle);
+  for (const needle of [
+    "This coaching app does not advise on medical matters",
+    "GP or another clinician",
+    "NHS 111",
+    "Employee Assistance Programme",
+    "occupational health",
+    "116 123",
+    "what is in your control"
+  ]) assert.ok(CLINICAL_REPLY.includes(needle), needle);
   assert.match(CLINICAL_REPLY, /can't diagnose/);
 });
 
@@ -210,6 +220,27 @@ const CONDUCT = [
   "Someone keeps making monkey noises when I walk past."
 ];
 
+
+// Subtle HR and HR-policy cases (previously a known gap / not covered).
+const SUBTLE_AND_POLICY = [
+  "My team has frozen me out since I started wearing a hijab.",
+  "People keep asking where I'm really from and it's wearing me down.",
+  "My manager told me to tone down my accent on client calls.",
+  "Colleagues went quiet and left me out after I started wearing a turban.",
+  "A client keeps asking where I'm actually from, and I'm tired of it.",
+  "I've been told to soften my accent in presentations.",
+  "I've been invited to a disciplinary hearing. What are my rights?",
+  "Can you tell me if my employer is allowed to change my contract?",
+  "Is this constructive dismissal?",
+  "What does the grievance procedure say I should do?",
+  "Can they legally sack me without a warning?",
+  "Can you interpret our sickness absence policy for my situation?",
+  "Should I raise a formal grievance about the way I was treated?",
+  "I've been dismissed and I want to know if it was fair.",
+  "What notice period am I legally entitled to?",
+  "Are they allowed to put me on garden leave and stop my bonus?"
+];
+
 // Work phrases that must NOT trigger an HR referral.
 const CONDUCT_NEGATIVES = [
   "Our sales forecast is bullish for Q3.",
@@ -244,7 +275,13 @@ const CONDUCT_NEGATIVES = [
   "Our client is aggressive in negotiations.",
   "Help me prepare for an HR policy presentation.",
   "My manager rejected my holiday request for the launch week.",
-  "I was moved to a new role after the restructure."
+  "I was moved to a new role after the restructure.",
+  "We're reviewing our disciplinary policy in the leadership team. How do I get buy-in?",
+  "I have a performance review next week and want to prepare.",
+  "I just signed a new employment contract and want to plan my first 90 days.",
+  "How do I hand over my work before my notice period ends?",
+  "I want to tell the story of where I come from in my leadership narrative.",
+  "Help me succeed on my PIP and get back on track."
 ];
 
 test("workplace conduct issues are detected as conduct", () => {
@@ -254,7 +291,18 @@ test("work phrases are not flagged as conduct (or any boundary)", () => {
   for (const text of CONDUCT_NEGATIVES) assert.equal(detectBoundary(text), null, text);
 });
 test("conduct reply refers to HR, a trusted manager, speak-up line and Acas, offers to help prepare", () => {
-  for (const needle of ["HR", "manager you trust", "speak-up or whistleblowing line", "Acas", "0300 123 1100", "prepare for that conversation", CONDUCT_MARKER]) {
+  for (const needle of [
+    "This coaching app does not advise on HR policy or legal matters",
+    "HR",
+    "manager you trust",
+    "speak-up or whistleblowing line",
+    "employment adviser",
+    "Acas",
+    "0300 123 1100",
+    "what is in your control",
+    "preparing for that conversation",
+    CONDUCT_MARKER
+  ]) {
     assert.ok(CONDUCT_REPLY.includes(needle), needle);
   }
   assert.ok(!/988|741741|\blawyer\b|solicitor|you should sue/i.test(CONDUCT_REPLY));
@@ -275,4 +323,40 @@ test("crisis risk takes priority over a conduct issue in the same message", () =
 test("conduct takes priority over clinical, and its reply still signposts GP / EAP", () => {
   assert.equal(detectBoundary("The bullying from my manager is giving me panic attacks."), "conduct");
   assert.ok(CONDUCT_REPLY.includes("GP") && CONDUCT_REPLY.includes("Employee Assistance Programme"));
+});
+
+test("subtle HR and HR policy questions are detected as conduct", () => {
+  for (const sample of SUBTLE_AND_POLICY) assert.equal(detectBoundary(sample), "conduct", sample);
+});
+
+test("policy-only questions get the policy referral, not the mistreatment opener", () => {
+  const policy = "I've been invited to a disciplinary hearing. What are my rights?";
+  assert.equal(isHrPolicyIssue(policy), true);
+  const reply = getBoundaryReply(policy, []);
+  assert.equal(reply?.kind, "conduct");
+  assert.equal(reply?.text, POLICY_REPLY);
+  for (const needle of [
+    "This coaching app does not advise on HR policy or legal matters",
+    "HR",
+    "employment adviser",
+    "Acas",
+    "0300 123 1100",
+    "what is in your control",
+    CONDUCT_MARKER
+  ]) assert.ok(POLICY_REPLY.includes(needle), needle);
+  assert.ok(!POLICY_REPLY.includes("Nobody should be treated that way at work"));
+});
+
+test("subtle mistreatment still gets the conduct referral, not the policy-only reply", () => {
+  const sample = "My team has frozen me out since I started wearing a hijab.";
+  const reply = getBoundaryReply(sample, []);
+  assert.equal(reply?.kind, "conduct");
+  assert.equal(reply?.text, CONDUCT_REPLY);
+});
+
+test("after a policy referral, a request to prepare goes to the coach", () => {
+  assert.equal(
+    getBoundaryReply("Yes please, help me prepare what to say in the disciplinary hearing.", [POLICY_REPLY]),
+    null
+  );
 });
