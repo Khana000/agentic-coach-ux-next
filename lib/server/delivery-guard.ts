@@ -1,5 +1,5 @@
-import { isRecipientAddressAllowed, isRecipientAllowed } from "../action-plan.ts";
-import { rateLimit } from "./rate-limit.ts";
+import { isRecipientAddressAllowed, isRecipientAllowed } from "../action-plan";
+import { rateLimit } from "./rate-limit";
 
 /**
  * Safeguards for action-plan emails and calendar invites.

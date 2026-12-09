@@ -1,7 +1,7 @@
-import { buildPlanIcs, isValidRecipientEmail } from "../action-plan.ts";
-import { buildCalendarInviteDelivery, parseMailbox, validateInviteWindow } from "./calendar-invite-message.ts";
-import { recipientAllowListBlock, recipientRateLimitBlock, type DeliveryBlock } from "./delivery-guard.ts";
-import { asOptionalString, errorPayload, readJsonBody, successOf } from "./request-validation.ts";
+import { buildPlanIcs, isValidRecipientEmail } from "../action-plan";
+import { buildCalendarInviteDelivery, parseMailbox, validateInviteWindow } from "./calendar-invite-message";
+import { recipientAllowListBlock, recipientRateLimitBlock, type DeliveryBlock } from "./delivery-guard";
+import { asOptionalString, errorPayload, readJsonBody, successOf } from "./request-validation";
 
 type CalendarInviteRequest = {
   toEmail?: string;
@@ -12,8 +12,20 @@ type CalendarInviteRequest = {
 };
 
 export type PreparedInvite =
-  | { ok: false; status: number; body: { error: string; code?: string }; headers?: Record<string, string> }
-  | { ok: true; payload: ReturnType<typeof buildCalendarInviteDelivery>["payload"] };
+  | {
+      ok: false;
+      status: number;
+      body: { error: string; code?: string };
+      headers?: Record<string, string>;
+      payload?: undefined;
+    }
+  | {
+      ok: true;
+      payload: ReturnType<typeof buildCalendarInviteDelivery>["payload"];
+      status?: undefined;
+      body?: undefined;
+      headers?: undefined;
+    };
 
 const fail = (status: number, error: string, code?: string): PreparedInvite => ({
   ok: false,
