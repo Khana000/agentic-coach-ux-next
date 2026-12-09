@@ -1,0 +1,11 @@
+/* Saved coaching sessions, listed beside the Action Hub on landscape studio layouts. */
+.session-history{display:grid;gap:8px}
+.session-history-list{display:grid;gap:6px;max-height:168px;overflow:auto}
+.session-history-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 10px;border:1px solid #2c4148;border-radius:12px;background:#13242c}
+.session-history-item--open{border-color:#3b5a55;background:#102822}
+.session-history-title{margin:0;font-size:12px;line-height:1.35;color:#e7f4ef;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session-history-meta{margin:2px 0 0;font-size:10px;line-height:1.4;color:#8fa6a9}
+.session-summary{display:grid;gap:6px;padding:10px;border:1px solid #3b5a55;border-radius:12px;background:#10222a}
+.session-summary h3{margin:0;font-size:12px;font-weight:500;color:#b5efda}
+.session-summary p,.session-summary li{margin:0;font-size:11px;line-height:1.45;color:#d5ebe3}
+.session-summary ul{margin:0;padding-left:16px;display:grid;gap:3px}

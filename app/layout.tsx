@@ -9,6 +9,7 @@ import "./styles/fix-14.css";
 import "./styles/fix-15.css";
 import "./styles/change-avatar.css";
 import "./styles/action-plan.css";
+import "./styles/session-history.css";
 
 export const metadata = {
   title: "Executive & Leadership Coaching",
