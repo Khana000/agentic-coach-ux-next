@@ -28,8 +28,10 @@ import {
   prepareSessionSave,
   SESSION_NOTHING_TO_SAVE,
   SESSION_STORAGE_ERROR,
+  type SessionSavePayload,
   type SessionSummary
 } from "../lib/session-record";
+import { SessionSaveCoordinator } from "../lib/session-save-queue";
 import { errorPayload, successOf } from "../lib/server/request-validation";
 
 type AppScreen = "cover" | "access" | "welcome" | "session";
@@ -835,7 +837,10 @@ export default function HomePage() {
   const coachGenderRef = useRef(coachGender);
   const actionHubItemsRef = useRef(actionHubItems);
   const actionDueDatesRef = useRef(actionDueDates);
-  const saveInFlightRef = useRef<Promise<boolean | null> | null>(null);
+  const saveCoordinatorRef = useRef<SessionSaveCoordinator<SessionSavePayload> | null>(null);
+  if (!saveCoordinatorRef.current) {
+    saveCoordinatorRef.current = new SessionSaveCoordinator();
+  }
   const sessionEpochRef = useRef(0);
   conversationContextRef.current = conversationContext;
   coachGenderRef.current = coachGender;
@@ -2155,43 +2160,44 @@ export default function HomePage() {
   }, []);
 
   const persistEndedSession = () => {
-    if (saveInFlightRef.current) return saveInFlightRef.current;
-    const run = (async (): Promise<boolean | null> => {
-      const messages = chatMessagesRef.current.map((message) => ({ ...message }));
-      const epoch = sessionEpochRef.current;
-      const plan = planDraftRef.current;
-      const hub = actionHubItemsRef.current.length
-        ? actionHubItemsRef.current
-        : plan?.length
-          ? []
-          : collectTranscriptActions(messages);
-      const prepared = prepareSessionSave({
-        messages,
-        context: conversationContextRef.current,
-        style: coachingStartModeRef.current,
-        coachGender: coachGenderRef.current,
-        plan: plan ?? undefined,
-        planConfirmed: Boolean(plan?.length && planConfirmedRef.current),
-        actionHubItems: hub,
-        actionDueDates: actionDueDatesRef.current
-      });
-      const preparedError = errorPayload(prepared);
-      if (preparedError) {
+    const messages = chatMessagesRef.current.map((message) => ({ ...message }));
+    const epoch = sessionEpochRef.current;
+    const plan = planDraftRef.current;
+    const hub = actionHubItemsRef.current.length
+      ? actionHubItemsRef.current
+      : plan?.length
+        ? []
+        : collectTranscriptActions(messages);
+    const prepared = prepareSessionSave({
+      messages,
+      context: conversationContextRef.current,
+      style: coachingStartModeRef.current,
+      coachGender: coachGenderRef.current,
+      plan: plan ?? undefined,
+      planConfirmed: Boolean(plan?.length && planConfirmedRef.current),
+      actionHubItems: hub,
+      actionDueDates: actionDueDatesRef.current
+    });
+    const preparedError = errorPayload(prepared);
+    if (preparedError) {
+      // Nothing to save, or the body is invalid: do not take the in-flight slot.
+      if (preparedError.error !== SESSION_NOTHING_TO_SAVE && sessionEpochRef.current === epoch) {
         setSessionSaveFailed(false);
-        if (preparedError.error !== SESSION_NOTHING_TO_SAVE) {
-          setErrorMessage(preparedError.error);
-          setStatusMessage("");
-          return false;
-        }
-        return null;
+        setErrorMessage(preparedError.error);
+        setStatusMessage("");
+        return Promise.resolve(false);
       }
-      const payload = successOf(prepared).payload;
+      return Promise.resolve(null);
+    }
+    const payload = successOf(prepared).payload;
 
+    return saveCoordinatorRef.current!.submit(epoch, payload, async (body) => {
+      const stillHere = () => sessionEpochRef.current === epoch;
       try {
         const response = await fetch("/api/sessions", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(body)
         });
         const data = (await response.json().catch(() => ({}))) as {
           id?: string;
@@ -2202,22 +2208,24 @@ export default function HomePage() {
         };
         const id = typeof data.id === "string" ? data.id : "";
         if (!response.ok || !id || id.startsWith("fallback-")) {
-          setSessionSaveFailed(true);
-          setStatusMessage("");
-          setErrorMessage(
-            data.error
-              ? `This session was not saved. ${data.error}`
-              : "This session was not saved. Session storage is temporarily unavailable."
-          );
+          if (stillHere()) {
+            setSessionSaveFailed(true);
+            setStatusMessage("");
+            setErrorMessage(
+              data.error
+                ? `This session was not saved. ${data.error}`
+                : "This session was not saved. Session storage is temporarily unavailable."
+            );
+          }
           return false;
         }
 
-        setSessionSaveFailed(false);
         void loadSessionHistory();
-        if (sessionEpochRef.current !== epoch) return true;
+        if (!stillHere()) return true;
+        setSessionSaveFailed(false);
         setErrorMessage("");
         setOpenedSessionId(id);
-        setOpenedSummary(data.summary ?? payload.summary);
+        setOpenedSummary(data.summary ?? body.summary);
         if (Array.isArray(data.plan) && data.plan.length) {
           const restored = normalisePlanItems(data.plan, londonToday(), { restore: true });
           if (restored.length) {
@@ -2229,16 +2237,14 @@ export default function HomePage() {
         setStatusMessage("Session saved. You can reopen it from Session history.");
         return true;
       } catch {
-        setSessionSaveFailed(true);
-        setStatusMessage("");
-        setErrorMessage("This session was not saved. Session storage is temporarily unavailable.");
+        if (stillHere()) {
+          setSessionSaveFailed(true);
+          setStatusMessage("");
+          setErrorMessage("This session was not saved. Session storage is temporarily unavailable.");
+        }
         return false;
-      } finally {
-        saveInFlightRef.current = null;
       }
-    })();
-    saveInFlightRef.current = run;
-    return run;
+    });
   };
 
   const openSavedSession = async (id: string) => {
