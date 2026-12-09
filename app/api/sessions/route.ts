@@ -1,119 +1,90 @@
 import { NextResponse } from "next/server";
-import clientPromise from "../../../lib/mongodb";
+import { requireAccess } from "../../../lib/server/access";
+import getMongoClient from "../../../lib/mongodb";
+import { errorPayload, readJsonBody, successOf } from "../../../lib/server/request-validation";
+import { logSessionStorageError } from "../../../lib/server/session-storage";
+import { prepareSessionSave, SESSION_STORAGE_ERROR } from "../../../lib/session-record";
+
+export const dynamic = "force-dynamic";
 
 const COLLECTION = "sessions";
-const DB_NAME = process.env.MONGO_DB_NAME ?? "coaching";
 
-type SessionMessage = {
-  role: "user" | "assistant";
-  content: string;
-};
+const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
 
-type SessionSummary = {
-  bullets?: string[];
-  insights?: string[];
-  actions?: Array<{
-    title: string;
-    when?: string;
-    confidence?: "low" | "medium" | "high";
-  }>;
-};
-
-type SessionPayload = {
-  title?: string;
-  context?: string;
-  style?: string;
-  nowState?: Record<string, string>;
-  messages?: SessionMessage[];
-  summary?: SessionSummary;
-};
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-const sanitizeMessages = (raw: unknown): SessionMessage[] => {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-
-  return raw
-    .filter(
-      (message): message is SessionMessage =>
-        Boolean(message) &&
-        (message as SessionMessage).role !== undefined &&
-        (message as SessionMessage).content !== undefined
-    )
-    .map((message) => ({
-      role: (message.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
-      content: String(message.content ?? "").trim()
-    }))
-    .filter((message) => message.content.length > 0);
-};
-
-const buildTitle = (payload: SessionPayload, messages: SessionMessage[]) => {
-  if (payload.title && payload.title.trim()) {
-    return payload.title.trim().slice(0, 120);
-  }
-  const firstUser = messages.find((message) => message.role === "user");
-  if (firstUser?.content) {
-    return firstUser.content.slice(0, 120);
-  }
-  return "Coaching session";
+const storageFailure = (operation: "list" | "save", error: unknown) => {
+  logSessionStorageError(operation, error);
+  return NextResponse.json({ error: SESSION_STORAGE_ERROR }, { status: 503 });
 };
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const limitParam = Number(searchParams.get("limit") ?? 20);
-  const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 100) : 20;
+  const access = requireAccess(request);
+  if (!access.ok) {
+    return access.response;
+  }
 
-  const client = await clientPromise;
-  const db = client.db(DB_NAME);
-  const sessions = await db
-    .collection(COLLECTION)
-    .find({})
-    .sort({ createdAt: -1 })
-    .limit(limit)
-    .toArray();
+  try {
+    const { searchParams } = new URL(request.url);
+    const limitParam = Number(searchParams.get("limit") ?? 20);
+    const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 100) : 20;
 
-  return NextResponse.json({
-    sessions: sessions.map(({ _id, ...session }) => ({
-      id: _id.toString(),
-      ...session
-    }))
-  });
+    const client = await getMongoClient();
+    const sessions = await client
+      .db(dbName())
+      .collection(COLLECTION)
+      .find({ ownerId: access.sid })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .toArray();
+
+    return NextResponse.json({
+      sessions: sessions.map(
+        ({ _id, ownerId: _ownerId, messages: _messages, plan: _plan, actionHubItems: _hub, actionDueDates: _dates, nowState: _now, ...session }) => ({
+          id: _id.toString(),
+          ...session
+        })
+      )
+    });
+  } catch (error) {
+    return storageFailure("list", error);
+  }
 }
 
 export async function POST(request: Request) {
-  let payload: SessionPayload;
-  try {
-    payload = (await request.json()) as SessionPayload;
-  } catch (error) {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  const access = requireAccess(request);
+  if (!access.ok) {
+    return access.response;
   }
 
-  const messages = sanitizeMessages(payload.messages);
-  const title = buildTitle(payload, messages);
-  const nowState = isPlainObject(payload.nowState) ? payload.nowState : undefined;
-  const summary = isPlainObject(payload.summary) ? (payload.summary as SessionSummary) : undefined;
+  const parsed = await readJsonBody(request);
+  const parsedError = errorPayload(parsed);
+  if (parsedError) {
+    return NextResponse.json({ error: parsedError.error }, { status: parsedError.status });
+  }
+
+  const prepared = prepareSessionSave(successOf(parsed).value);
+  const preparedError = errorPayload(prepared);
+  if (preparedError) {
+    return NextResponse.json({ error: preparedError.error }, { status: preparedError.status });
+  }
+  const payload = successOf(prepared).payload;
 
   const now = new Date();
   const session = {
-    title,
-    context: typeof payload.context === "string" ? payload.context : undefined,
-    style: typeof payload.style === "string" ? payload.style : undefined,
-    nowState,
-    messages,
-    summary,
+    ...payload,
+    ownerId: access.sid,
     createdAt: now,
     updatedAt: now
   };
 
-  const client = await clientPromise;
-  const db = client.db(DB_NAME);
-  const result = await db.collection(COLLECTION).insertOne(session);
-
-  return NextResponse.json({
-    id: result.insertedId.toString(),
-    ...session
-  });
+  try {
+    const client = await getMongoClient();
+    const result = await client.db(dbName()).collection(COLLECTION).insertOne(session);
+    const { ownerId: _ownerId, ...publicSession } = session;
+    return NextResponse.json({
+      id: result.insertedId.toString(),
+      ...publicSession
+    });
+  } catch (error) {
+    return storageFailure("save", error);
+  }
 }
