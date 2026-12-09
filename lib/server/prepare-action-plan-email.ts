@@ -1,6 +1,6 @@
-import { isValidRecipientEmail } from "../action-plan.ts";
-import { recipientAllowListBlock, recipientRateLimitBlock, type DeliveryBlock } from "./delivery-guard.ts";
-import { asOptionalString, errorPayload, readJsonBody, successOf } from "./request-validation.ts";
+import { isValidRecipientEmail } from "../action-plan";
+import { recipientAllowListBlock, recipientRateLimitBlock, type DeliveryBlock } from "./delivery-guard";
+import { asOptionalString, errorPayload, readJsonBody, successOf } from "./request-validation";
 
 type ActionPlanEmailRequest = {
   toEmail?: string;
@@ -13,8 +13,20 @@ type ActionPlanEmailRequest = {
 type EmailPayload = { from: string; to: string[]; subject: string; text: string };
 
 export type PreparedEmail =
-  | { ok: false; status: number; body: { error: string; code?: string }; headers?: Record<string, string> }
-  | { ok: true; payload: EmailPayload };
+  | {
+      ok: false;
+      status: number;
+      body: { error: string; code?: string };
+      headers?: Record<string, string>;
+      payload?: undefined;
+    }
+  | {
+      ok: true;
+      payload: EmailPayload;
+      status?: undefined;
+      body?: undefined;
+      headers?: undefined;
+    };
 
 const fail = (status: number, error: string, code?: string): PreparedEmail => ({
   ok: false,

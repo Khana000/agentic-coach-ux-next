@@ -1,4 +1,4 @@
-import { isValidRecipientEmail } from "../action-plan.ts";
+import { isValidRecipientEmail } from "../action-plan";
 
 /** What Gmail and Outlook need on the calendar MIME part to offer Accept / Decline. */
 export const CALENDAR_REQUEST_CONTENT_TYPE = 'text/calendar; charset="UTF-8"; method=REQUEST';
@@ -55,8 +55,15 @@ const encodeSubject = (value: string) => {
 const wrapBase64 = (value: string) => value.replace(/.{1,76}/g, (chunk) => `${chunk}\r\n`).replace(/\r\n$/, "");
 
 export type InviteWindow =
-  | { ok: true; start: Date; end: Date }
-  | { ok: false; status: 400; code: "missing_start" | "invalid_start" | "start_in_past" | "invalid_end"; error: string };
+  | { ok: true; start: Date; end: Date; status?: undefined; code?: undefined; error?: undefined }
+  | {
+      ok: false;
+      status: 400;
+      code: "missing_start" | "invalid_start" | "start_in_past" | "invalid_end";
+      error: string;
+      start?: undefined;
+      end?: undefined;
+    };
 
 /** A calendar invite needs an explicit future start. Missing start is not "now". */
 export const validateInviteWindow = (input: { startAt: unknown; endAt?: unknown; now?: Date }): InviteWindow => {
