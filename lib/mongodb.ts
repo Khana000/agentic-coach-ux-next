@@ -17,12 +17,32 @@ const options = {
   serverSelectionTimeoutMS: 10000,
 };
 
+// Bracket access so Next.js does not inline the connection string into the server bundle.
+const readMongoUri = () => process.env["MONGO_DB_CONNECTION_STRING"] ?? "";
+
 const resolveMongoUri = () =>
-  (process.env.MONGO_DB_CONNECTION_STRING ?? "")
+  readMongoUri()
     .trim()
     .replace(/^['"]|['"]$/g, "")
     .replace(/\\n/g, "")
     .trim();
+
+type MongoTestOverride = { client?: MongoClient; failure?: Error };
+
+let testOverride: MongoTestOverride | null = null;
+
+/** Test-only. Pass a fake client, or an error to force the storage-failure path. */
+export const __setMongoClientForTests = (client: MongoClient | null, failure?: Error | null) => {
+  if (failure) {
+    testOverride = { failure };
+  } else if (client) {
+    testOverride = { client };
+  } else {
+    testOverride = null;
+  }
+  globalForMongo._mongoClient = undefined;
+  globalForMongo._mongoClientPromise = undefined;
+};
 
 const createClientPromise = () => {
   const uri = resolveMongoUri();
@@ -37,6 +57,13 @@ const createClientPromise = () => {
 };
 
 const getMongoClient = async () => {
+  if (testOverride?.failure) {
+    throw testOverride.failure;
+  }
+  if (testOverride?.client) {
+    return testOverride.client;
+  }
+
   if (globalForMongo._mongoClient) {
     return globalForMongo._mongoClient;
   }

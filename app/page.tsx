@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Orbit, ArrowUpRight } from "lucide-react";
 import { AccessGate } from "../components/access-gate";
 import { CoachingLanding } from "../components/coaching-landing";
@@ -24,6 +24,15 @@ import {
   normalisePlanItems,
   type PlanItem
 } from "../lib/action-plan";
+import {
+  prepareSessionSave,
+  SESSION_NOTHING_TO_SAVE,
+  SESSION_STORAGE_ERROR,
+  type SessionSavePayload,
+  type SessionSummary
+} from "../lib/session-record";
+import { SessionSaveCoordinator } from "../lib/session-save-queue";
+import { errorPayload, successOf } from "../lib/server/request-validation";
 
 type AppScreen = "cover" | "access" | "welcome" | "session";
 type CoachGender = "male" | "female";
@@ -71,6 +80,17 @@ type SessionSnapshot = {
   // Structured end-of-session plan (activities + agreed dates) from the chat API.
   planDraft?: PlanItem[] | null;
   planConfirmed?: boolean;
+  openedSessionId?: string | null;
+  openedSummary?: SessionSummary | null;
+};
+
+type SessionListItem = {
+  id: string;
+  title?: string;
+  context?: string;
+  style?: string;
+  createdAt?: string;
+  summary?: SessionSummary;
 };
 
 type AssistantToolCall = {
@@ -677,6 +697,40 @@ const buildActionPlanSignature = (items: string[]) =>
     .map((item) => item.toLowerCase())
     .join("||");
 
+const collectTranscriptActions = (messages: ChatMessage[]) => {
+  const collected: string[] = [];
+  messages.forEach((message) => {
+    if (message.role !== "assistant" || isSafetyReplyMessage(message)) {
+      return;
+    }
+    extractActionItemsFromText(message.content).forEach((item) => collected.push(item));
+    const hasPlanSignal =
+      PLAN_OUTPUT_PATTERN.test(message.content) || /does this action plan work for you\??/i.test(message.content);
+    if (hasPlanSignal) {
+      extractActionItemsFromPlanNarrative(message.content).forEach((item) => collected.push(item));
+    }
+  });
+  return normalizeActionItems(collected);
+};
+
+const formatSessionWhen = (value: unknown) => {
+  const date = new Date(String(value ?? ""));
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(date);
+};
+
+const isStoredChatMessage = (value: unknown): value is ChatMessage => {
+  if (!value || typeof value !== "object") return false;
+  const message = value as ChatMessage;
+  return (message.role === "user" || message.role === "assistant") && typeof message.content === "string";
+};
+
 const getTrialResetRequested = () => {
   // Fix #4: the ?trialReset bypass only works in local development, never in production builds.
   if (typeof window === "undefined" || process.env.NODE_ENV === "production") {
@@ -728,6 +782,12 @@ export default function HomePage() {
   const [isChatting, setIsChatting] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [sessionHistory, setSessionHistory] = useState<SessionListItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [openedSessionId, setOpenedSessionId] = useState<string | null>(null);
+  const [openedSummary, setOpenedSummary] = useState<SessionSummary | null>(null);
+  const [sessionSaveFailed, setSessionSaveFailed] = useState(false);
 
   const [executionToolsEnabled, setExecutionToolsEnabled] = useState(false);
   const [actionHubItems, setActionHubItems] = useState<string[]>([]);
@@ -771,6 +831,19 @@ export default function HomePage() {
   const appliedPlanSignatureRef = useRef("");
   const sessionActiveRef = useRef(sessionActive);
   const coachingStartModeRef = useRef<CoachingStartMode>(coachingStartMode);
+  const conversationContextRef = useRef(conversationContext);
+  const coachGenderRef = useRef(coachGender);
+  const actionHubItemsRef = useRef(actionHubItems);
+  const actionDueDatesRef = useRef(actionDueDates);
+  const saveCoordinatorRef = useRef<SessionSaveCoordinator<SessionSavePayload> | null>(null);
+  if (!saveCoordinatorRef.current) {
+    saveCoordinatorRef.current = new SessionSaveCoordinator();
+  }
+  const sessionEpochRef = useRef(0);
+  conversationContextRef.current = conversationContext;
+  coachGenderRef.current = coachGender;
+  actionHubItemsRef.current = actionHubItems;
+  actionDueDatesRef.current = actionDueDates;
   const voiceBootingRef = useRef(false);
   const voiceAutoConnectAttemptedRef = useRef(false);
   const voiceChannelStatusRef = useRef<VoiceChannelStatus>(voiceChannelStatus);
@@ -1270,6 +1343,12 @@ export default function HomePage() {
           setPlanDraft(restoredPlan.length ? restoredPlan : null);
           setPlanConfirmed(Boolean(snapshot.planConfirmed) && restoredPlan.length > 0);
         }
+        if (typeof snapshot.openedSessionId === "string") {
+          setOpenedSessionId(snapshot.openedSessionId);
+        }
+        if (snapshot.openedSummary && Array.isArray(snapshot.openedSummary.bullets)) {
+          setOpenedSummary(snapshot.openedSummary);
+        }
         if (snapshot.pendingPlanItems?.length && snapshot.pendingPlanSignature) {
           pendingPlanItemsRef.current = snapshot.pendingPlanItems;
           pendingPlanSignatureRef.current = snapshot.pendingPlanSignature;
@@ -1328,7 +1407,9 @@ export default function HomePage() {
       pendingPlanSignature: pendingPlanSignatureRef.current,
       appliedPlanSignature: appliedPlanSignatureRef.current,
       planDraft,
-      planConfirmed
+      planConfirmed,
+      openedSessionId,
+      openedSummary
     };
     try {
       window.sessionStorage.setItem(SESSION_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
@@ -1353,7 +1434,9 @@ export default function HomePage() {
     trialStatus,
     authenticatedBetaUsername,
     planDraft,
-    planConfirmed
+    planConfirmed,
+    openedSessionId,
+    openedSummary
   ]);
 
   // Warn before closing the tab or navigating away mid-session (a refresh restores the session).
@@ -1938,6 +2021,11 @@ export default function HomePage() {
       sessionActiveRef.current = true;
       setSessionActive(true);
       setChatMessages([{ role: "assistant", content: INITIAL_COACH_MESSAGE }]);
+      chatMessagesRef.current = [{ role: "assistant", content: INITIAL_COACH_MESSAGE }];
+      setOpenedSessionId(null);
+      setOpenedSummary(null);
+      setSessionSaveFailed(false);
+      sessionEpochRef.current += 1;
       setChatInput("");
       setExecutionToolsEnabled(false);
       setActionHubItems([]);
@@ -1985,6 +2073,11 @@ export default function HomePage() {
     sessionActiveRef.current = Boolean(next.activeSessionId);
     setSessionActive(Boolean(next.activeSessionId));
     setChatMessages([{ role: "assistant", content: INITIAL_COACH_MESSAGE }]);
+    chatMessagesRef.current = [{ role: "assistant", content: INITIAL_COACH_MESSAGE }];
+    setOpenedSessionId(null);
+    setOpenedSummary(null);
+    setSessionSaveFailed(false);
+    sessionEpochRef.current += 1;
     setChatInput("");
     setExecutionToolsEnabled(false);
     setActionHubItems([]);
@@ -2014,48 +2107,255 @@ export default function HomePage() {
     await stopVoiceSession();
   };
 
-  const endTextSession = (reason?: string) => {
+  const releaseActiveSession = () => {
     if (!REQUIRE_BETA_LOGIN) {
       if (isSharedTestMode()) {
         const trialUser = "TestUser";
         const current = trialStatus ?? getStoredTrialStatus(trialUser);
-        saveTrialStatus(
-          {
-            ...current,
-            activeSessionId: null
-          },
-          trialUser
+        saveTrialStatus({ ...current, activeSessionId: null }, trialUser);
+      }
+    } else {
+      const trialUser = authenticatedBetaUsername ?? resolveAllowedBetaUsername(username);
+      const current = trialStatus ?? getStoredTrialStatus(trialUser);
+      saveTrialStatus({ ...current, activeSessionId: null }, trialUser);
+    }
+
+    sessionActiveRef.current = false;
+    setSessionActive(false);
+    if (coachingStartModeRef.current === "voice" || voiceChannelStatusRef.current !== "disconnected") {
+      void stopVoiceSession();
+    }
+  };
+
+  const loadSessionHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const response = await fetch("/api/sessions?limit=20", { cache: "no-store" });
+      const data = (await response.json().catch(() => ({}))) as {
+        sessions?: SessionListItem[];
+        error?: string;
+        warning?: string;
+      };
+      if (!response.ok || typeof data.warning === "string") {
+        setSessionHistory([]);
+        setHistoryError(data.error || data.warning || SESSION_STORAGE_ERROR);
+        return;
+      }
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      setHistoryError("");
+      setSessionHistory(
+        sessions.filter((session) => session && typeof session.id === "string" && !session.id.startsWith("fallback-"))
+      );
+    } catch {
+      setSessionHistory([]);
+      setHistoryError(SESSION_STORAGE_ERROR);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const persistEndedSession = () => {
+    const messages = chatMessagesRef.current.map((message) => ({ ...message }));
+    const epoch = sessionEpochRef.current;
+    const plan = planDraftRef.current;
+    const hub = actionHubItemsRef.current.length
+      ? actionHubItemsRef.current
+      : plan?.length
+        ? []
+        : collectTranscriptActions(messages);
+    const prepared = prepareSessionSave({
+      messages,
+      context: conversationContextRef.current,
+      style: coachingStartModeRef.current,
+      coachGender: coachGenderRef.current,
+      plan: plan ?? undefined,
+      planConfirmed: Boolean(plan?.length && planConfirmedRef.current),
+      actionHubItems: hub,
+      actionDueDates: actionDueDatesRef.current
+    });
+    const preparedError = errorPayload(prepared);
+    if (preparedError) {
+      // Nothing to save, or the body is invalid: do not take the in-flight slot.
+      if (preparedError.error !== SESSION_NOTHING_TO_SAVE && sessionEpochRef.current === epoch) {
+        setSessionSaveFailed(false);
+        setErrorMessage(preparedError.error);
+        setStatusMessage("");
+        return Promise.resolve(false);
+      }
+      return Promise.resolve(null);
+    }
+    const payload = successOf(prepared).payload;
+
+    return saveCoordinatorRef.current!.submit(epoch, payload, async (body) => {
+      const stillHere = () => sessionEpochRef.current === epoch;
+      try {
+        const response = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          id?: string;
+          error?: string;
+          summary?: SessionSummary;
+          plan?: PlanItem[];
+          planConfirmed?: boolean;
+        };
+        const id = typeof data.id === "string" ? data.id : "";
+        if (!response.ok || !id || id.startsWith("fallback-")) {
+          if (stillHere()) {
+            setSessionSaveFailed(true);
+            setStatusMessage("");
+            setErrorMessage(
+              data.error
+                ? `This session was not saved. ${data.error}`
+                : "This session was not saved. Session storage is temporarily unavailable."
+            );
+          }
+          return false;
+        }
+
+        void loadSessionHistory();
+        if (!stillHere()) return true;
+        setSessionSaveFailed(false);
+        setErrorMessage("");
+        setOpenedSessionId(id);
+        setOpenedSummary(data.summary ?? body.summary);
+        if (Array.isArray(data.plan) && data.plan.length) {
+          const restored = normalisePlanItems(data.plan, londonToday(), { restore: true });
+          if (restored.length) {
+            setPlanDraft(restored);
+            setPlanConfirmed(Boolean(data.planConfirmed));
+            setExecutionToolsEnabled(true);
+          }
+        }
+        setStatusMessage("Session saved. You can reopen it from Session history.");
+        return true;
+      } catch {
+        if (stillHere()) {
+          setSessionSaveFailed(true);
+          setStatusMessage("");
+          setErrorMessage("This session was not saved. Session storage is temporarily unavailable.");
+        }
+        return false;
+      }
+    });
+  };
+
+  const openSavedSession = async (id: string) => {
+    if (sessionActiveRef.current) {
+      const leave = window.confirm("End this session and open the saved one? The current session will be saved first.");
+      if (!leave) return;
+      const saved = await persistEndedSession();
+      if (saved === false) return;
+      releaseActiveSession();
+    }
+
+    setHistoryError("");
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { cache: "no-store" });
+      const data = (await response.json().catch(() => ({}))) as {
+        id?: string;
+        error?: string;
+        messages?: unknown;
+        summary?: SessionSummary;
+        plan?: unknown;
+        planConfirmed?: boolean;
+        actionHubItems?: unknown;
+        actionDueDates?: unknown;
+        context?: string;
+        style?: string;
+        coachGender?: string;
+        createdAt?: string;
+      };
+      if (!response.ok || typeof data.id !== "string" || data.id.startsWith("fallback-")) {
+        setHistoryError(data.error || SESSION_STORAGE_ERROR);
+        return;
+      }
+      const messages = Array.isArray(data.messages) ? data.messages.filter(isStoredChatMessage) : [];
+      if (!messages.length) {
+        setHistoryError("That saved session has no transcript.");
+        return;
+      }
+      sessionEpochRef.current += 1;
+
+      setChatMessages(messages);
+      chatMessagesRef.current = messages;
+      setChatInput("");
+      clearPendingActionPlan();
+      appliedPlanSignatureRef.current = "";
+      const restoredPlan = normalisePlanItems(data.plan, londonToday(), { restore: true });
+      if (restoredPlan.length) {
+        setPlanDraft(restoredPlan);
+        setPlanConfirmed(Boolean(data.planConfirmed));
+        setExecutionToolsEnabled(true);
+        setActionHubItems(restoredPlan.map((item) => item.activity));
+        setActionDueDates(
+          Object.fromEntries(restoredPlan.filter((item) => item.dueDate).map((item) => [item.activity, item.dueDate as string]))
         );
+      } else if (Array.isArray(data.actionHubItems)) {
+        const hub = data.actionHubItems.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+        setPlanDraft(null);
+        setPlanConfirmed(false);
+        setExecutionToolsEnabled(hub.length > 0);
+        setActionHubItems(hub);
+        const dates =
+          data.actionDueDates && typeof data.actionDueDates === "object"
+            ? Object.fromEntries(
+                Object.entries(data.actionDueDates as Record<string, unknown>).filter(
+                  (entry): entry is [string, string] => typeof entry[1] === "string"
+                )
+              )
+            : {};
+        setActionDueDates(dates);
+      } else {
+        setPlanDraft(null);
+        setPlanConfirmed(false);
+        setExecutionToolsEnabled(false);
+        setActionHubItems([]);
+        setActionDueDates({});
       }
-      sessionActiveRef.current = false;
-      setSessionActive(false);
-      if (coachingStartModeRef.current === "voice" || voiceChannelStatus !== "disconnected") {
-        void stopVoiceSession();
+      if (conversationContexts.some((context) => context.id === data.context)) {
+        setConversationContext(data.context as (typeof conversationContexts)[number]["id"]);
       }
+      if (data.style === "text" || data.style === "voice") {
+        setCoachingStartMode(data.style);
+        coachingStartModeRef.current = data.style;
+      }
+      if (data.coachGender === "male" || data.coachGender === "female") {
+        setCoachGender(data.coachGender);
+      }
+      voiceAutoConnectAttemptedRef.current = true;
+      setOpenedSessionId(data.id);
+      setOpenedSummary(data.summary ?? null);
+      setSessionSaveFailed(false);
+      setErrorMessage("");
+      const when = formatSessionWhen(data.createdAt);
+      setStatusMessage(when ? `Opened saved session from ${when}.` : "Opened saved session.");
+    } catch {
+      setHistoryError(SESSION_STORAGE_ERROR);
+    }
+  };
+
+  const endTextSession = (reason?: string) => {
+    const wasActive = sessionActiveRef.current;
+    releaseActiveSession();
+    const hasUserMessage = chatMessagesRef.current.some((message) => message.role === "user");
+    if (!wasActive || !hasUserMessage) {
+      setSessionSaveFailed(false);
       setStatusMessage(reason ?? "Coaching session ended.");
       setErrorMessage("");
       return;
     }
-
-    const trialUser = authenticatedBetaUsername ?? resolveAllowedBetaUsername(username);
-    const current = trialStatus ?? getStoredTrialStatus(trialUser);
-
-    saveTrialStatus(
-      {
-        ...current,
-        activeSessionId: null
-      },
-      trialUser
-    );
-
-    sessionActiveRef.current = false;
-    setSessionActive(false);
-    if (coachingStartModeRef.current === "voice" || voiceChannelStatus !== "disconnected") {
-      void stopVoiceSession();
-    }
-    setStatusMessage(reason ?? "Coaching session ended.");
+    setStatusMessage("Saving your session…");
     setErrorMessage("");
+    void persistEndedSession();
   };
+
+  useEffect(() => {
+    if (screen !== "session") return;
+    void loadSessionHistory();
+  }, [screen, loadSessionHistory]);
 
   const startApp = async () => {
     setAuthError("");
@@ -2996,7 +3296,9 @@ export default function HomePage() {
                         ? "Coaching session active. Voice channel is connecting."
                         : "Coaching session active. Voice channel disconnected. Use Connect voice or continue by text."
                       : "Coaching session active. Type your response and send."
-                    : "Choose coaching mode, then press Start Coaching to begin."}
+                    : openedSessionId
+                      ? "Viewing a saved session. Press Start Coaching to begin a new one."
+                      : "Choose coaching mode, then press Start Coaching to begin."}
                 </p>
 
                 <div
@@ -3064,11 +3366,91 @@ export default function HomePage() {
                 </div>
 
                 {statusMessage ? <p className="status">{statusMessage}</p> : null}
-                {errorMessage ? <p className="error">{errorMessage}</p> : null}
+                {errorMessage ? <p className="error" role="alert">{errorMessage}</p> : null}
+                {sessionSaveFailed && !sessionActive ? (
+                  <div className="inline-actions">
+                    <Button type="button" variant="outline" onClick={() => void persistEndedSession()}>
+                      Try saving again
+                    </Button>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
 
             <div className="session-sidebar">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Session history</CardTitle>
+                  <CardDescription>Saved transcripts, summaries and action plans.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="session-history" data-testid="session-history">
+                    {historyLoading && sessionHistory.length === 0 && !historyError ? (
+                      <p className="info">Loading saved sessions…</p>
+                    ) : null}
+                    {historyError ? (
+                      <p className="error" role="alert" data-testid="session-history-error">
+                        {historyError}
+                      </p>
+                    ) : null}
+                    {!historyError && !historyLoading && sessionHistory.length === 0 ? (
+                      <p className="info" data-testid="session-history-empty">
+                        No saved sessions yet. End a coaching session to keep the transcript, summary and action plan.
+                      </p>
+                    ) : null}
+                    {sessionHistory.length > 0 ? (
+                      <div className="session-history-list">
+                        {sessionHistory.map((session) => {
+                          const when = formatSessionWhen(session.createdAt);
+                          const contextLabel = conversationContexts.find((context) => context.id === session.context)?.label;
+                          const meta = [when, contextLabel].filter(Boolean).join(" · ");
+                          const open = openedSessionId === session.id;
+                          return (
+                            <div
+                              key={session.id}
+                              className={`session-history-item${open ? " session-history-item--open" : ""}`}
+                              data-testid="session-history-item"
+                            >
+                              <div>
+                                <p className="session-history-title">{session.title || "Coaching session"}</p>
+                                {meta ? <p className="session-history-meta">{meta}</p> : null}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={open ? "default" : "outline"}
+                                aria-current={open ? "true" : undefined}
+                                onClick={() => void openSavedSession(session.id)}
+                              >
+                                {open ? "Viewing" : "Open"}
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                    {openedSummary && ((openedSummary.insights?.length ?? 0) > 0 || (openedSummary.actions?.length ?? 0) > 0 || (openedSummary.bullets?.length ?? 0) > 0) ? (
+                      <section className="session-summary" aria-label="Saved session summary" data-testid="session-summary">
+                        <h3>Summary</h3>
+                        {openedSummary.insights?.at(-1) ? <p>{openedSummary.insights.at(-1)}</p> : null}
+                        {(openedSummary.bullets?.length ?? 0) > 0 && !openedSummary.insights?.length ? (
+                          <p>{openedSummary.bullets[0]}</p>
+                        ) : null}
+                        {(openedSummary.actions?.length ?? 0) > 0 ? (
+                          <ul>
+                            {openedSummary.actions.slice(0, 4).map((action, index) => (
+                              <li key={`${action.title}-${index}`}>
+                                {action.title}
+                                {action.when ? ` — ${action.when}` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </section>
+                    ) : null}
+                  </div>
+                </CardContent>
+              </Card>
               <Card>
                 <CardHeader>
                   <CardTitle>Action Hub</CardTitle>
