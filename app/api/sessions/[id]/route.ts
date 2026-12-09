@@ -3,9 +3,18 @@ import { requireAccess } from "../../../../lib/server/access";
 import { ObjectId } from "mongodb";
 import getMongoClient from "../../../../lib/mongodb";
 import { errorPayload, parseSessionMessages, readJsonBody, successOf } from "../../../../lib/server/request-validation";
+import { logSessionStorageError } from "../../../../lib/server/session-storage";
+import { SESSION_STORAGE_ERROR } from "../../../../lib/session-record";
+
+export const dynamic = "force-dynamic";
 
 const COLLECTION = "sessions";
-const DB_NAME = process.env.MONGO_DB_NAME ?? "coaching";
+const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
+
+const storageFailure = (operation: "load" | "update" | "delete", error: unknown) => {
+  logSessionStorageError(operation, error);
+  return NextResponse.json({ error: SESSION_STORAGE_ERROR }, { status: 503 });
+};
 
 type SessionSummary = {
   bullets?: string[];
@@ -35,20 +44,20 @@ export async function GET(request: Request, { params }: { params: { id: string }
     }
 
     const client = await getMongoClient();
-    const db = client.db(DB_NAME);
+    const db = client.db(dbName());
     const session = await db.collection(COLLECTION).findOne({ _id: objectId, ownerId: access.sid });
 
     if (!session) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const { _id, ...rest } = session;
+    const { _id, ownerId: _ownerId, ...rest } = session;
     return NextResponse.json({
       id: _id.toString(),
       ...rest
     });
   } catch (error) {
-    return NextResponse.json({ error: "Unable to load session." }, { status: 500 });
+    return storageFailure("load", error);
   }
 }
 
@@ -104,7 +113,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     updates.updatedAt = new Date();
 
     const client = await getMongoClient();
-    const db = client.db(DB_NAME);
+    const db = client.db(dbName());
     const result = await db
       .collection(COLLECTION)
       .findOneAndUpdate({ _id: objectId, ownerId: access.sid }, { $set: updates }, { returnDocument: "after" });
@@ -117,13 +126,13 @@ export async function PATCH(request: Request, { params }: { params: { id: string
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const { _id, ...rest } = updatedSession;
+    const { _id, ownerId: _ownerId, ...rest } = updatedSession;
     return NextResponse.json({
       id: _id.toString(),
       ...rest
     });
   } catch (error) {
-    return NextResponse.json({ error: "Unable to update session." }, { status: 500 });
+    return storageFailure("update", error);
   }
 }
 
@@ -140,7 +149,7 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     }
 
     const client = await getMongoClient();
-    const db = client.db(DB_NAME);
+    const db = client.db(dbName());
     const result = await db.collection(COLLECTION).deleteOne({ _id: objectId, ownerId: access.sid });
 
     if (!result.deletedCount) {
@@ -149,6 +158,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     return NextResponse.json({ ok: true });
   } catch (error) {
-    return NextResponse.json({ error: "Unable to delete session." }, { status: 500 });
+    return storageFailure("delete", error);
   }
 }
