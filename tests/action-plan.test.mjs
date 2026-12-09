@@ -11,6 +11,7 @@ import {
   extractStatedSchedule,
   formatPlanDueShort,
   googleCalendarUrl,
+  isRecipientAddressAllowed,
   isRecipientAllowed,
   isSafetySignpostingText,
   isValidRecipientEmail,
@@ -348,6 +349,17 @@ test(".ics: long and non-ASCII text is folded and escaped correctly", () => {
   assert.equal(unescaped, `Coaching action: ${activity.slice(0, 200).replace(/[\s,;:.-]+$/, "")}`);
 });
 
+const unfoldIcs = (ics) => {
+  const raw = ics.slice(0, -2).split("\r\n");
+  const lines = [];
+  for (const line of raw) {
+    if (line.startsWith(" ")) lines[lines.length - 1] += line.slice(1);
+    else lines.push(line);
+  }
+  return lines;
+};
+const icsLine = (ics, name) => unfoldIcs(ics).find((line) => line.startsWith(`${name}:`) || line.startsWith(`${name};`));
+
 test(".ics: invite form carries the attendee and REQUEST method", () => {
   const ics = buildPlanIcs([{ id: "a1", activity: "Send the update", dueDate: "2026-11-20", time: "09:30", durationMinutes: 30 }], {
     method: "REQUEST",
@@ -358,6 +370,43 @@ test(".ics: invite form carries the attendee and REQUEST method", () => {
   assert.equal(prop(cal, "METHOD").value, "REQUEST");
   const attendee = prop(cal.children.find((c) => c.name === "VEVENT"), "ATTENDEE");
   assert.equal(attendee.value, "mailto:test.user@example.com");
+  assert.match(icsLine(ics, "ATTENDEE"), /RSVP=TRUE/);
+  assert.equal(prop(cal.children.find((c) => c.name === "VEVENT"), "SEQUENCE").value, "0");
+});
+
+test(".ics: REQUEST invite quotes CN and carries the organizer, sequence and reminders", () => {
+  const item = { id: "a1", activity: "Send the update", dueDate: "2026-12-16", time: "09:30", durationMinutes: 30 };
+  const options = {
+    now: new Date("2026-12-09T10:00:00Z"),
+    method: "REQUEST",
+    attendeeEmail: "coachee@example.com",
+    organizerEmail: "coach@agenticcoach.org",
+    organizerName: "Agentic Coach",
+    sequence: 0
+  };
+  const plain = buildPlanIcs([item], { ...options, attendeeName: "Test User" });
+  const cal = parseIcs(plain);
+  const event = cal.children.find((child) => child.name === "VEVENT");
+  assert.equal(prop(cal, "METHOD").value, "REQUEST");
+  assert.equal(prop(event, "ORGANIZER").value, "mailto:coach@agenticcoach.org");
+  assert.match(icsLine(plain, "ORGANIZER"), /CN=Agentic Coach/);
+  assert.equal(prop(event, "SEQUENCE").value, "0");
+  assert.equal(prop(event.children.find((child) => child.name === "VALARM"), "TRIGGER").value, "-PT30M");
+
+  assert.match(icsLine(buildPlanIcs([item], { ...options, attendeeName: "Doe, Jane" }), "ATTENDEE"), /CN="Doe, Jane"/);
+  assert.doesNotMatch(icsLine(buildPlanIcs([item], { ...options, attendeeName: "Doe, Jane" }), "ATTENDEE"), /\\,/);
+  assert.match(icsLine(buildPlanIcs([item], { ...options, attendeeName: "Doe; Jane" }), "ATTENDEE"), /CN="Doe; Jane"/);
+  assert.match(icsLine(buildPlanIcs([item], { ...options, attendeeName: 'Jane "JJ" Doe' }), "ATTENDEE"), /CN=Jane \^'JJ\^' Doe/);
+  assert.match(icsLine(buildPlanIcs([item], { ...options, attendeeName: 'Doe, "JJ"' }), "ATTENDEE"), /CN="Doe, \^'JJ\^'"/);
+  assert.match(icsLine(buildPlanIcs([item], { ...options, organizerName: "Doe, Jane" }), "ORGANIZER"), /ORGANIZER;CN="Doe, Jane":mailto:coach@agenticcoach.org/);
+
+  const allDay = buildPlanIcs([{ ...item, time: null }], options);
+  assert.equal(prop(parseIcs(allDay).children.find((child) => child.name === "VEVENT").children[0], "TRIGGER").value, "-PT15H");
+
+  const download = buildPlanIcs([item], { now: options.now });
+  assert.equal(download.includes("ORGANIZER"), false);
+  assert.equal(download.includes("SEQUENCE"), false);
+  assert.equal(download.includes("ATTENDEE"), false);
 });
 
 test("Google Calendar link", () => {
@@ -384,6 +433,10 @@ test("recipient validation (server-side)", () => {
   assert.equal(isRecipientAllowed("a@team.company.com", "company.com"), true);
   assert.equal(isRecipientAllowed("a@gmail.com", "company.com"), false);
   assert.equal(isRecipientAllowed("a@evilcompany.com", "company.com"), false);
+  assert.equal(isRecipientAddressAllowed("A@Example.com", ""), true);
+  assert.equal(isRecipientAddressAllowed("A@Example.com", undefined), true);
+  assert.equal(isRecipientAddressAllowed("A@Example.com", "a@example.com, other@company.com"), true);
+  assert.equal(isRecipientAddressAllowed("a@example.com", "other@company.com"), false);
 });
 
 // ---- D13: a single stated date binds to the plan item it qualifies ("1:1 by next Friday") ----
