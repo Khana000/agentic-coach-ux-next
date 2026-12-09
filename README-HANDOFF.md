@@ -30,6 +30,7 @@ All coaching API routes (`/api/chat`, `/api/llm`, `/api/sessions*`, `/api/eleven
 - Without both variables set, protected routes return 503 and the app shows "Coaching access isn't set up yet". The variable names only appear in the server logs.
 - `/api/sessions` only returns sessions created with the same access cookie (`ownerId`).
 - Chat, voice-token and email/calendar routes have a simple per-session and per-IP rate limit (`*_RATE_LIMIT_*`). It is held in memory per serverless instance, so it is a brake rather than a global quota; use a shared store such as Upstash Redis if you need a hard limit.
+- Action-plan emails and calendar invites also have a per-recipient limit (`DELIVERY_RATE_LIMIT_PER_RECIPIENT`, `DELIVERY_RATE_LIMIT_PER_RECIPIENT_WINDOW_MINUTES`). Optional allow-lists, enforced only when set: `DELIVERY_ALLOWED_RECIPIENTS` (exact addresses) and `DELIVERY_ALLOWED_RECIPIENT_DOMAINS` (domains). `CALENDAR_ALLOWED_RECIPIENT_DOMAINS` is still read when the domain list above is unset.
 - For local development you can set `ACCESS_GATE_DISABLED=true`; it is ignored in production.
 
 See `.env.example` for every variable.

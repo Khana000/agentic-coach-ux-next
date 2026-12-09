@@ -665,12 +665,39 @@ const stableHash = (value: string) => {
   return (hash >>> 0).toString(36);
 };
 
-export type IcsOptions = { now?: Date; method?: "PUBLISH" | "REQUEST"; attendeeEmail?: string; attendeeName?: string };
+export type IcsOptions = {
+  now?: Date;
+  method?: "PUBLISH" | "REQUEST";
+  attendeeEmail?: string;
+  attendeeName?: string;
+  organizerEmail?: string;
+  organizerName?: string;
+  /** iTIP sequence. New invites use 0. Only written for METHOD:REQUEST. */
+  sequence?: number;
+};
+
+/**
+ * Parameter values (CN and the like) are not TEXT values. RFC 5545 splits them on comma,
+ * semicolon and colon unless they are quoted, and a quote inside them uses RFC 6868 caret escapes.
+ */
+const encodeIcsParamValue = (value: string) => {
+  const escaped = String(value ?? "")
+    .replace(/\^/g, "^^")
+    .replace(/"/g, "^'")
+    .replace(/\r\n|\r|\n/g, "^n");
+  if (escaped.length === 0 || /[,;:]/.test(escaped) || escaped !== escaped.trim()) {
+    return `"${escaped}"`;
+  }
+  return escaped;
+};
+
+const icsParam = (name: string, value: string) => `${name}=${encodeIcsParamValue(value)}`;
 
 /**
  * Builds an RFC 5545 calendar with one VEVENT (+ VALARM reminder) per dated item.
  * Timed items: DTSTART/DTEND in Europe/London (default 30 minutes), reminder 30 minutes before.
  * Undated items are skipped. Date-only items: all-day event on the due date, reminder at 09:00 the day before.
+ * METHOD:REQUEST invites can carry an organizer, attendee and sequence so mail clients can offer Accept / Decline.
  */
 export const buildPlanIcs = (items: PlanItem[], options: IcsOptions = {}): string => {
   const now = options.now ?? new Date();
@@ -708,8 +735,17 @@ export const buildPlanIcs = (items: PlanItem[], options: IcsOptions = {}): strin
       `DESCRIPTION:${escapeIcsText(`Agreed in your Agentic Coach session.\nDue: ${formatDueDate(due)}${item.time ? ` at ${item.time}` : ""}.`)}`,
       "STATUS:CONFIRMED"
     );
-    if (options.attendeeEmail) {
-      lines.push(`ATTENDEE;CN=${escapeIcsText(options.attendeeName || "Coachee")};ROLE=REQ-PARTICIPANT:mailto:${options.attendeeEmail}`);
+    if ((options.method ?? "PUBLISH") === "REQUEST") {
+      const sequence = Number.isInteger(options.sequence) && (options.sequence as number) >= 0 ? (options.sequence as number) : 0;
+      lines.push(`SEQUENCE:${sequence}`);
+    }
+    if (options.organizerEmail && isValidRecipientEmail(options.organizerEmail)) {
+      lines.push(`ORGANIZER;${icsParam("CN", options.organizerName || "Agentic Coach")}:mailto:${options.organizerEmail}`);
+    }
+    if (options.attendeeEmail && isValidRecipientEmail(options.attendeeEmail)) {
+      lines.push(
+        `ATTENDEE;${icsParam("CN", options.attendeeName || "Coachee")};CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${options.attendeeEmail}`
+      );
     }
     lines.push(
       "BEGIN:VALARM",
@@ -760,7 +796,20 @@ export const isValidRecipientEmail = (value: unknown): value is string => {
   return /^[a-z]{2,}$/.test(labels[labels.length - 1]);
 };
 
-/** Optional server allow-list, e.g. CALENDAR_ALLOWED_RECIPIENT_DOMAINS="company.com,partner.co.uk". */
+/**
+ * Optional exact-address allow-list, e.g. DELIVERY_ALLOWED_RECIPIENTS="a@company.com, b@partner.co.uk".
+ * Empty or unset means every well-formed address is allowed.
+ */
+export const isRecipientAddressAllowed = (email: string, allowList: string | undefined): boolean => {
+  const addresses = String(allowList ?? "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (addresses.length === 0) return true;
+  return addresses.includes(email.trim().toLowerCase());
+};
+
+/** Optional server domain allow-list, e.g. DELIVERY_ALLOWED_RECIPIENT_DOMAINS="company.com,partner.co.uk". */
 export const isRecipientAllowed = (email: string, allowList: string | undefined): boolean => {
   const domains = String(allowList ?? "")
     .split(",")

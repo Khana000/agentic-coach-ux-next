@@ -69,7 +69,6 @@ type SessionSnapshot = {
   actionDueDates: Record<string, string>;
   actionCalendarAgreements: Record<string, CalendarAgreement>;
   deliveryEmail: string;
-  coacheeReminderEmail: string;
   deliveryName: string;
   calendarAction: string;
   calendarStartLocal: string;
@@ -793,7 +792,6 @@ export default function HomePage() {
   const [executionToolsEnabled, setExecutionToolsEnabled] = useState(false);
   const [actionHubItems, setActionHubItems] = useState<string[]>([]);
   const [deliveryEmail, setDeliveryEmail] = useState("");
-  const [coacheeReminderEmail, setCoacheeReminderEmail] = useState("");
   const [deliveryName, setDeliveryName] = useState("");
   const [calendarAction, setCalendarAction] = useState("");
   const [calendarStartLocal, setCalendarStartLocal] = useState("");
@@ -1330,7 +1328,6 @@ export default function HomePage() {
         setActionDueDates(snapshot.actionDueDates ?? {});
         setActionCalendarAgreements(snapshot.actionCalendarAgreements ?? {});
         setDeliveryEmail(snapshot.deliveryEmail ?? "");
-        setCoacheeReminderEmail(snapshot.coacheeReminderEmail ?? "");
         setDeliveryName(snapshot.deliveryName ?? "");
         setCalendarAction(snapshot.calendarAction ?? "");
         setCalendarStartLocal(snapshot.calendarStartLocal ?? "");
@@ -1401,7 +1398,6 @@ export default function HomePage() {
       actionDueDates,
       actionCalendarAgreements,
       deliveryEmail,
-      coacheeReminderEmail,
       deliveryName,
       calendarAction,
       calendarStartLocal,
@@ -1432,7 +1428,6 @@ export default function HomePage() {
     actionDueDates,
     actionCalendarAgreements,
     deliveryEmail,
-    coacheeReminderEmail,
     deliveryName,
     calendarAction,
     calendarStartLocal,
@@ -2584,20 +2579,24 @@ export default function HomePage() {
   };
 
   const friendlyDeliveryError = async (response: Response, kind: "email" | "invite") => {
-    const data = (await response.json().catch(() => ({}))) as { code?: string };
+    const data = (await response.json().catch(() => ({}))) as { code?: string; error?: string };
+    const serverError = typeof data?.error === "string" ? data.error : "";
     if (data?.code === "not_configured" || response.status === 503) {
       return kind === "email"
         ? "Email delivery isn't switched on yet, so nothing was sent. Your action plan is still saved here."
         : "Calendar invites aren't switched on yet, so nothing was sent. Your actions are still saved here.";
     }
+    if (data?.code === "recipient_not_allowed") {
+      return serverError || "That address isn't approved for delivery.";
+    }
+    if (data?.code === "recipient_rate_limited" || data?.code === "rate_limited" || response.status === 429) {
+      return serverError || "Too many messages in a short time. Please wait and try again.";
+    }
     if (response.status === 400) {
-      return "Please check the email address and details, then try again.";
+      return serverError || "Please check the email address and details, then try again.";
     }
     if (response.status === 401 || response.status === 403) {
       return "Your access has expired. Please refresh the page and enter your access code again.";
-    }
-    if (response.status === 429) {
-      return "Too many requests in a short time. Please wait a minute and try again.";
     }
     return kind === "email"
       ? "We couldn't send the email just now. Please try again in a moment."
@@ -2605,6 +2604,12 @@ export default function HomePage() {
   };
 
   const postCalendarInvite = async (toEmail: string, actionText: string, start: Date) => {
+    if (Number.isNaN(start.getTime())) {
+      return { ok: false as const, error: "Choose a valid date and time for the invite." };
+    }
+    if (start.getTime() < Date.now()) {
+      return { ok: false as const, error: "The start time is in the past. Choose a future date and time." };
+    }
     const end = new Date(start.getTime() + 30 * 60 * 1000);
     try {
       const response = await fetch("/api/calendar-invite", {
@@ -3613,18 +3618,8 @@ export default function HomePage() {
                           onChange={(event) => setDeliveryEmail(event.target.value)}
                           placeholder="name@company.com"
                         />
-                      </div>
-                      <div className="field">
-                        <Label htmlFor="coachee-reminder-email">Reminder email (optional)</Label>
-                        <Input
-                          id="coachee-reminder-email"
-                          type="email"
-                          value={coacheeReminderEmail}
-                          onChange={(event) => setCoacheeReminderEmail(event.target.value)}
-                          placeholder="coachee@company.com"
-                        />
                         <p className="info">
-                          We’ll use this for reminder emails once they’re available. Nothing is sent from this field today.
+                          A calendar invite includes its own reminder: 30 minutes before, or 9:00 the day before an all-day action. Sent invites also appear in Reminder Center.
                         </p>
                       </div>
                       {planDraft?.length ? null : (
