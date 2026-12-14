@@ -180,6 +180,33 @@ export const buildActionCheckIn = (
   return `Welcome back. You finished ${joinTitles(recentDone)}. What would you like to work on today?`;
 };
 
+/** Sent as the ElevenLabs dynamic variable previous_actions. "none" when there is nothing to say. */
+export const PREVIOUS_ACTIONS_NONE = "none";
+const MAX_VOICE_ACTIONS = 5;
+
+export const formatPreviousActionsVariable = (
+  actions: Array<{ title: string; status: string; dueAt: string | null; completedAt?: string | null }>,
+  today: string
+): string => {
+  const rows = actions.map((action) => ({
+    title: normaliseActionTitle(action.title),
+    status: action.status,
+    dueAt: action.dueAt,
+    completedAt: action.completedAt ?? null
+  }));
+  const { overdue, open } = splitActions(rows, today);
+  const picked = [...overdue, ...open].slice(0, MAX_VOICE_ACTIONS);
+  if (!picked.length) return PREVIOUS_ACTIONS_NONE;
+  return picked
+    .map((action) => {
+      const label = isActionOverdue(action, today) ? "Overdue" : "Open";
+      const due = isIsoDate(action.dueAt) ? `, due ${formatDueDate(action.dueAt)}` : "";
+      return `${label}: ${action.title}${due}`;
+    })
+    .join("; ")
+    .slice(0, 600);
+};
+
 /** Short block for the text coach. Empty when there is nothing to mention. */
 export const formatPriorActionsForCoach = (
   actions: Array<{ title: string; status: string; dueAt: string | null; completedAt: string | null }>,

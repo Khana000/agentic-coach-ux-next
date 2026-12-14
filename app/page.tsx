@@ -28,6 +28,7 @@ import {
   ACTION_STORAGE_ERROR,
   actionsClaimedDone,
   buildActionCheckIn,
+  formatPreviousActionsVariable,
   isActionOverdue,
   parseTrackedAction,
   reminderCompletionsToApply,
@@ -1863,6 +1864,20 @@ export default function HomePage() {
     }
   };
 
+  const previousActionsForVoice = async () => {
+    try {
+      const response = await fetch("/api/actions?limit=20", { cache: "no-store" });
+      if (!response.ok) return "none";
+      const data = (await response.json().catch(() => ({}))) as { actions?: unknown };
+      const actions = Array.isArray(data.actions)
+        ? data.actions.map((item) => parseTrackedAction(item)).filter((item): item is TrackedAction => Boolean(item))
+        : [];
+      return formatPreviousActionsVariable(actions, londonToday());
+    } catch {
+      return "none";
+    }
+  };
+
   const startVoiceSession = async () => {
     if (voiceBootingRef.current) {
       return false;
@@ -2019,12 +2034,16 @@ export default function HomePage() {
         }
       }
 
+      const previousActions = attempts.length ? await previousActionsForVoice() : "none";
       const attemptErrors: string[] = [];
       for (const attempt of attempts) {
         try {
           setStatusMessage(`Connecting voice (${attempt.label})...`);
           await stopVoiceSession({ preserveBooting: true });
-          await elevenConversation.startSession(attempt.options as any);
+          await elevenConversation.startSession({
+            ...attempt.options,
+            dynamicVariables: { previous_actions: previousActions }
+          } as any);
           await waitForVoiceConnected(VOICE_CONNECT_TIMEOUT_MS);
           if (typeof window !== "undefined") {
             window.localStorage.setItem(VOICE_LAST_ATTEMPT_STORAGE_KEY, attempt.label);

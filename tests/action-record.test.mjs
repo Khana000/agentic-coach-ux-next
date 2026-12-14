@@ -5,7 +5,9 @@ import {
   actionsClaimedDone,
   agreedActionsFromSession,
   buildActionCheckIn,
+  formatPreviousActionsVariable,
   formatPriorActionsForCoach,
+  PREVIOUS_ACTIONS_NONE,
   parseActionStatusPatch,
   reminderCompletionsToApply,
   reminderMatchesAction,
@@ -124,6 +126,37 @@ test("a done local reminder migrates only when the title and due date match an o
     actions
   );
   assert.deepEqual(applied, [{ actionId: "a1", completedAt: "2026-12-02T09:00:00.000Z" }]);
+});
+
+test("the voice variable lists up to five open or overdue actions and is none otherwise", () => {
+  assert.equal(formatPreviousActionsVariable([], TODAY), PREVIOUS_ACTIONS_NONE);
+  assert.equal(
+    formatPreviousActionsVariable(
+      [{ title: "Draft the opening line", status: "done", dueAt: "2026-12-10", completedAt: "2026-12-11T09:00:00.000Z" }],
+      TODAY
+    ),
+    PREVIOUS_ACTIONS_NONE
+  );
+
+  const summary = formatPreviousActionsVariable(
+    [
+      { title: "Send the agenda the day before", status: "open", dueAt: "2026-12-01" },
+      { title: "Book the Monday 1:1", status: "open", dueAt: "2026-12-20" },
+      { title: "Draft the opening line", status: "done", dueAt: "2026-12-10", completedAt: "2026-12-11T09:00:00.000Z" },
+      ...["one", "two", "three", "four"].map((name) => ({
+        title: `Extra action ${name}`,
+        status: "open",
+        dueAt: null
+      }))
+    ],
+    TODAY
+  );
+  const parts = summary.split("; ");
+  assert.equal(parts.length, 5);
+  assert.match(parts[0], /^Overdue: Send the agenda the day before, due /);
+  assert.match(parts[1], /^Open: Book the Monday 1:1, due /);
+  assert.equal(summary.includes("Draft the opening line"), false);
+  assert.equal(summary.includes("Extra action four"), false);
 });
 
 test("progress counts are per session and status updates only accept open or done", () => {
