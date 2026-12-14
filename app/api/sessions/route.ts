@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { agreedActionsFromSession, ACTION_STORAGE_ERROR } from "../../../lib/action-record";
 import { requireAccess } from "../../../lib/server/access";
+import { saveSessionActions } from "../../../lib/server/action-storage";
 import getMongoClient from "../../../lib/mongodb";
 import { errorPayload, readJsonBody, successOf } from "../../../lib/server/request-validation";
-import { logSessionStorageError } from "../../../lib/server/session-storage";
+import { logActionStorageError, logSessionStorageError } from "../../../lib/server/session-storage";
 import { prepareSessionSave, SESSION_STORAGE_ERROR } from "../../../lib/session-record";
 
 export const dynamic = "force-dynamic";
@@ -78,10 +80,26 @@ export async function POST(request: Request) {
 
   try {
     const client = await getMongoClient();
-    const result = await client.db(dbName()).collection(COLLECTION).insertOne(session);
+    const db = client.db(dbName());
+    const result = await db.collection(COLLECTION).insertOne(session);
+    const sessionId = result.insertedId.toString();
+    const agreed = agreedActionsFromSession(payload);
+    if (agreed.length) {
+      try {
+        await saveSessionActions(access.sid, sessionId, agreed, now);
+      } catch (actionError) {
+        try {
+          await db.collection(COLLECTION).deleteOne({ _id: result.insertedId, ownerId: access.sid });
+        } catch (rollbackError) {
+          logSessionStorageError("delete", rollbackError);
+        }
+        logActionStorageError("save", actionError);
+        return NextResponse.json({ error: ACTION_STORAGE_ERROR }, { status: 503 });
+      }
+    }
     const { ownerId: _ownerId, ...publicSession } = session;
     return NextResponse.json({
-      id: result.insertedId.toString(),
+      id: sessionId,
       ...publicSession
     });
   } catch (error) {
