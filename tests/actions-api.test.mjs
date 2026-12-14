@@ -1,0 +1,284 @@
+// Run with: npm run test:boundary
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ObjectId } from "mongodb";
+import { __setMongoClientForTests } from "../lib/mongodb.ts";
+import { GET as listSessions, POST as createSession } from "../app/api/sessions/route.ts";
+import { GET as listActions } from "../app/api/actions/route.ts";
+import { PATCH as updateAction } from "../app/api/actions/[id]/route.ts";
+
+process.env.ACCESS_GATE_DISABLED = "true";
+if (process.env.NODE_ENV === "production") {
+  process.env.NODE_ENV = "test";
+}
+
+const secretUri = "mongodb+srv://coach:super-secret-password@cluster.example.net/coaching";
+
+const createFakeMongo = ({ failActions = false } = {}) => {
+  const buckets = new Map();
+  const make = (name) => {
+    const docs = [];
+    const matches = (doc, query) => {
+      if (!query) return true;
+      if (query.ownerId && doc.ownerId !== query.ownerId) return false;
+      if (query.sessionId && doc.sessionId !== query.sessionId) return false;
+      if (query._id && String(doc._id) !== String(query._id)) return false;
+      return true;
+    };
+    return {
+      async insertOne(doc) {
+        if (failActions && name === "actions") {
+          throw new Error(`connect ECONNREFUSED ${secretUri}`);
+        }
+        const _id = doc._id ?? new ObjectId();
+        docs.push({ ...doc, _id });
+        return { insertedId: _id };
+      },
+      find(query) {
+        let rows = docs.filter((doc) => matches(doc, query));
+        const chain = {
+          sort(spec) {
+            const key = Object.keys(spec)[0];
+            const dir = spec[key];
+            rows = rows.slice().sort((a, b) => (a[key] > b[key] ? 1 : a[key] < b[key] ? -1 : 0) * dir);
+            return chain;
+          },
+          limit(count) {
+            rows = rows.slice(0, count);
+            return chain;
+          },
+          async toArray() {
+            return rows.map((row) => ({ ...row }));
+          }
+        };
+        return chain;
+      },
+      async findOne(query) {
+        const found = docs.find((doc) => matches(doc, query));
+        return found ? { ...found } : null;
+      },
+      async updateOne(query, update) {
+        const doc = docs.find((item) => matches(item, query));
+        if (!doc) return { matchedCount: 0 };
+        Object.assign(doc, update.$set ?? {});
+        return { matchedCount: 1 };
+      },
+      async findOneAndUpdate(query, update) {
+        const doc = docs.find((item) => matches(item, query));
+        if (!doc) return null;
+        Object.assign(doc, update.$set ?? {});
+        return { ...doc };
+      },
+      async deleteOne(query) {
+        const index = docs.findIndex((doc) => matches(doc, query));
+        if (index < 0) return { deletedCount: 0 };
+        docs.splice(index, 1);
+        return { deletedCount: 1 };
+      }
+    };
+  };
+  return {
+    db() {
+      return {
+        collection(name) {
+          if (!buckets.has(name)) buckets.set(name, make(name));
+          return buckets.get(name);
+        }
+      };
+    }
+  };
+};
+
+const request = (url, { method = "GET", ip = "203.0.113.10", json } = {}) =>
+  new Request(url, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": ip
+    },
+    body: json === undefined ? undefined : JSON.stringify(json)
+  });
+
+const sampleMessages = [
+  { role: "assistant", content: "Welcome. What outcome would make this coaching session most valuable for you today?" },
+  { role: "user", content: "I want to lead the Monday meeting with a clearer ask." }
+];
+
+const saveBody = (extra = {}) => ({
+  messages: sampleMessages,
+  context: "leadership",
+  style: "text",
+  coachGender: "male",
+  planConfirmed: true,
+  plan: [
+    { id: "a1", activity: "Send the agenda the day before", dueDate: "2026-12-16", time: null, durationMinutes: null },
+    { id: "a2", activity: "Draft the opening line", dueDate: "2026-12-18", time: null, durationMinutes: null }
+  ],
+  ...extra
+});
+
+test("saving a session stores its agreed actions for that coachee only", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    const created = await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    assert.equal(created.status, 200);
+    const saved = await created.json();
+
+    const listed = await listActions(request("http://localhost/api/actions"));
+    assert.equal(listed.status, 200);
+    const body = await listed.json();
+    assert.equal(body.actions.length, 2);
+    assert.equal(body.actions[0].ownerId, undefined);
+    assert.equal(body.actions[0].sessionId, saved.id);
+    assert.equal(body.actions[0].status, "open");
+    assert.equal(body.actions[0].completedAt, null);
+    const titles = body.actions.map((action) => action.title).sort();
+    assert.deepEqual(titles, ["Draft the opening line", "Send the agenda the day before"]);
+
+    const stranger = await listActions(request("http://localhost/api/actions", { ip: "203.0.113.99" }));
+    const strangerBody = await stranger.json();
+    assert.equal(strangerBody.actions.length, 0);
+
+    const unconfirmed = await createSession(
+      request("http://localhost/api/sessions", {
+        method: "POST",
+        json: saveBody({ planConfirmed: false, actionHubItems: ["Book the Monday 1:1"], actionDueDates: { "Book the Monday 1:1": "2026-12-20" } })
+      })
+    );
+    assert.equal(unconfirmed.status, 200);
+    const afterHub = await listActions(request("http://localhost/api/actions"));
+    const hubBody = await afterHub.json();
+    assert.equal(hubBody.actions.some((action) => action.title === "Book the Monday 1:1" && action.dueAt === "2026-12-20"), true);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
+
+test("an action can be marked done and reopened by its owner", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await listed.json();
+    const target = actions.find((action) => action.title === "Send the agenda the day before");
+
+    const bad = await updateAction(request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { status: "completed" } }), {
+      params: { id: target.id }
+    });
+    assert.equal(bad.status, 400);
+
+    const invalid = await updateAction(request("http://localhost/api/actions/not-an-id", { method: "PATCH", json: { status: "done" } }), {
+      params: { id: "not-an-id" }
+    });
+    assert.equal(invalid.status, 400);
+
+    const stranger = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", ip: "203.0.113.99", json: { status: "done" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(stranger.status, 404);
+
+    const done = await updateAction(request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { status: "done" } }), {
+      params: { id: target.id }
+    });
+    assert.equal(done.status, 200);
+    const doneBody = await done.json();
+    assert.equal(doneBody.action.status, "done");
+    assert.equal(typeof doneBody.action.completedAt, "string");
+    assert.equal(doneBody.action.ownerId, undefined);
+
+    const reopened = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { status: "open" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(reopened.status, 200);
+    const openBody = await reopened.json();
+    assert.equal(openBody.action.status, "open");
+    assert.equal(openBody.action.completedAt, null);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
+
+test("action storage failures are logged without the connection string and do not pretend the session was saved", async () => {
+  process.env.MONGO_DB_CONNECTION_STRING = secretUri;
+  const logs = [];
+  const original = console.error;
+  console.error = (...args) => {
+    logs.push(args.map((part) => String(part)).join(" "));
+  };
+  __setMongoClientForTests(createFakeMongo({ failActions: true }));
+  try {
+    const created = await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    assert.equal(created.status, 503);
+    const body = await created.json();
+    assert.equal(body.error, "Action storage is temporarily unavailable.");
+    assert.equal(body.id, undefined);
+    assert.equal(JSON.stringify(body).includes("super-secret-password"), false);
+
+    const listed = await listActions(request("http://localhost/api/actions"));
+    assert.equal(listed.status, 200);
+    const listBody = await listed.json();
+    assert.equal(listBody.actions.length, 0);
+
+    const logged = logs.join("\n");
+    assert.match(logged, /\[actions\] save failed:/);
+    assert.equal(logged.includes("super-secret-password"), false);
+    assert.equal(logged.includes("cluster.example.net"), false);
+    assert.match(logged, /mongodb:\/\/\[redacted\]/);
+  } finally {
+    console.error = original;
+    delete process.env.MONGO_DB_CONNECTION_STRING;
+    __setMongoClientForTests(null);
+  }
+});
+
+test("a lost database connection is a 503 for the actions list and update, with the secret redacted", async () => {
+  process.env.MONGO_DB_CONNECTION_STRING = secretUri;
+  const logs = [];
+  const original = console.error;
+  console.error = (...args) => {
+    logs.push(args.map((part) => String(part)).join(" "));
+  };
+  __setMongoClientForTests(null, new Error(`connect ECONNREFUSED ${secretUri}`));
+  try {
+    const listed = await listActions(request("http://localhost/api/actions"));
+    assert.equal(listed.status, 503);
+    const listBody = await listed.json();
+    assert.equal(listBody.error, "Action storage is temporarily unavailable.");
+    assert.equal(listBody.actions, undefined);
+
+    const updated = await updateAction(
+      request("http://localhost/api/actions/507f1f77bcf86cd799439011", { method: "PATCH", json: { status: "done" } }),
+      { params: { id: "507f1f77bcf86cd799439011" } }
+    );
+    assert.equal(updated.status, 503);
+    const updateBody = await updated.json();
+    assert.equal(updateBody.action, undefined);
+    assert.equal(JSON.stringify(updateBody).includes("super-secret-password"), false);
+
+    const logged = logs.join("\n");
+    assert.match(logged, /\[actions\] list failed:/);
+    assert.match(logged, /\[actions\] update failed:/);
+    assert.equal(logged.includes("super-secret-password"), false);
+    assert.match(logged, /mongodb:\/\/\[redacted\]/);
+  } finally {
+    console.error = original;
+    delete process.env.MONGO_DB_CONNECTION_STRING;
+    __setMongoClientForTests(null);
+  }
+});
+
+test("a failed action save rolls the session back", async () => {
+  __setMongoClientForTests(createFakeMongo({ failActions: true }));
+  try {
+    const created = await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    assert.equal(created.status, 503);
+    const listed = await listSessions(request("http://localhost/api/sessions"));
+    assert.equal(listed.status, 200);
+    const body = await listed.json();
+    assert.equal(body.sessions.length, 0);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});

@@ -1,6 +1,6 @@
 // Log session-storage failures without ever writing a connection string.
 
-const redactStorageError = (error: unknown) => {
+export const redactStorageError = (error: unknown) => {
   const name = error instanceof Error ? error.name : "Error";
   const message = error instanceof Error ? error.message : "Unknown storage error";
   let text = `${name}: ${message}`;
@@ -19,4 +19,11 @@ export const logSessionStorageError = (
   error: unknown
 ) => {
   console.error(`[sessions] ${operation} failed: ${redactStorageError(error)}`);
+};
+
+export const logActionStorageError = (
+  operation: "list" | "save" | "update",
+  error: unknown
+) => {
+  console.error(`[actions] ${operation} failed: ${redactStorageError(error)}`);
 };

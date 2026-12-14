@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
+import { actionsClaimedDone, formatPriorActionsForCoach } from "../../../lib/action-record";
 import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
+import { listOwnerActions } from "../../../lib/server/action-storage";
+import { logActionStorageError } from "../../../lib/server/session-storage";
 import { BOUNDARY_SYSTEM_RULES, detectBoundary, getBoundaryReply } from "../../../lib/server/boundary";
 import { errorPayload, parseChatMessages, readJsonBody, successOf } from "../../../lib/server/request-validation";
 import { looksLikeSafetyReply } from "../../../lib/safety-reply";
@@ -1304,10 +1307,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ text: PLAN_OPT_IN_QUESTION });
   }
 
+  let priorActions: Awaited<ReturnType<typeof listOwnerActions>> = [];
+  try {
+    priorActions = await listOwnerActions(access.sid, 40);
+  } catch (error) {
+    logActionStorageError("list", error);
+  }
+  const claimedActions = actionsClaimedDone(latestUserMessage, priorActions);
+  const actionUpdates = claimedActions.length
+    ? claimedActions.map((item) => ({ id: item.id, title: item.title, status: "done" as const }))
+    : undefined;
+  const priorActionsNote = formatPriorActionsForCoach(priorActions, todayLondon);
+
   if (!openaiKey && !antigravKey) {
+    const claimedTitles = claimedActions.map((item) => `“${item.title}”`).join(" and ");
+    const fallbackText = planRequested
+      ? buildFallbackPlan()
+      : claimedTitles
+        ? `Good to hear you have done ${claimedTitles}. Confirm it in your action list and I will keep that progress. What would you like to work on next?`
+        : buildFallbackCoachingReply(latestUserMessage);
     return NextResponse.json({
-      text: planRequested ? buildFallbackPlan() : buildFallbackCoachingReply(latestUserMessage),
-      debug: "local:fallback_no_llm_key"
+      text: fallbackText,
+      debug: "local:fallback_no_llm_key",
+      ...(actionUpdates ? { actionUpdates } : {})
     });
   }
 
@@ -1480,6 +1502,7 @@ export async function POST(request: Request) {
     `SdiRapportCue: ${sdiRapportCue.cue}`,
     `RagKnowledgeIds: ${ragKnowledge.ids.join(",")}`,
     `NowState: ${nowState}`,
+    ...(priorActionsNote ? [priorActionsNote] : []),
     ...(planRequested
       ? [
           "PLAN MODE OVERRIDE (highest priority, overrides the root-cause, Heron and GROW pacing rules above): the coachee has asked for their plan now.",
@@ -1740,6 +1763,7 @@ export async function POST(request: Request) {
     ...(plan ? { plan } : {}),
     endSession: hasEndSessionTool,
     debug: debugLabel,
-    toolCalls: toolEnvelope.toolCalls.length > 0 ? toolEnvelope.toolCalls : undefined
+    toolCalls: toolEnvelope.toolCalls.length > 0 ? toolEnvelope.toolCalls : undefined,
+    ...(actionUpdates ? { actionUpdates } : {})
   });
 }

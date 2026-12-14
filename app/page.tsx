@@ -25,6 +25,18 @@ import {
   type PlanItem
 } from "../lib/action-plan";
 import {
+  ACTION_STORAGE_ERROR,
+  actionsClaimedDone,
+  buildActionCheckIn,
+  isActionOverdue,
+  parseTrackedAction,
+  reminderCompletionsToApply,
+  reminderMatchesAction,
+  sessionActionProgress,
+  splitActions,
+  type TrackedAction
+} from "../lib/action-record";
+import {
   prepareSessionSave,
   SESSION_NOTHING_TO_SAVE,
   SESSION_STORAGE_ERROR,
@@ -757,6 +769,68 @@ const clearAllTrialStates = () => {
   keysToRemove.forEach((key) => window.localStorage.removeItem(key));
 };
 
+function ActionProgress({
+  actions,
+  error,
+  notice,
+  onToggle
+}: {
+  actions: TrackedAction[];
+  error: string;
+  notice: string;
+  onToggle: (action: TrackedAction) => void;
+}) {
+  const today = londonToday();
+  const grouped = splitActions(actions, today);
+  const groups = [
+    { id: "overdue", label: "Overdue", items: grouped.overdue },
+    { id: "open", label: "Open", items: grouped.open },
+    { id: "done", label: "Done", items: grouped.done }
+  ].filter((group) => group.items.length > 0);
+
+  return (
+    <section className="action-progress" aria-label="Action progress" data-testid="action-progress">
+      <h3>Your actions</h3>
+      {error ? (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {notice ? <p className="info">{notice}</p> : null}
+      {!error && actions.length === 0 ? (
+        <p className="info">No saved actions yet. Agreed actions are kept here after a session is saved.</p>
+      ) : null}
+      {groups.length > 0 ? (
+        <div className="action-progress-list">
+          {groups.map((group) => (
+            <div key={group.id} className="action-progress-group">
+              <p className="action-progress-label">{group.label}</p>
+              {group.items.map((action) => (
+                <label key={action.id} className="action-progress-item" data-testid="action-progress-item">
+                  <input
+                    type="checkbox"
+                    checked={action.status === "done"}
+                    aria-label={action.status === "done" ? `Reopen ${action.title}` : `Mark ${action.title} done`}
+                    onChange={() => onToggle(action)}
+                  />
+                  <span>
+                    <span className="action-progress-title">{action.title}</span>
+                    <span className="action-progress-due">
+                      {action.dueAt
+                        ? `${isActionOverdue(action, today) ? "Overdue" : "Due"} ${formatDueDate(action.dueAt)}`
+                        : "No date yet"}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export default function HomePage() {
   const [screen, setScreen] = useState<AppScreen>("cover");
 
@@ -800,6 +874,25 @@ export default function HomePage() {
     Record<string, CalendarAgreement>
   >({});
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [trackedActions, setTrackedActionsState] = useState<TrackedAction[]>([]);
+  const [actionsError, setActionsError] = useState("");
+  const [actionsNotice, setActionsNotice] = useState("");
+  const [pendingActionUpdates, setPendingActionUpdates] = useState<Array<{ id: string; title: string }>>([]);
+  const trackedActionsRef = useRef<TrackedAction[]>([]);
+  const migratedActionIdsRef = useRef<Set<string>>(new Set());
+  const setTrackedActions = (next: TrackedAction[]) => {
+    trackedActionsRef.current = next;
+    setTrackedActionsState(next);
+  };
+  const commitReminders = (next: ReminderItem[]) => {
+    setReminders(next);
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Reminders stay in memory for this visit when storage is full.
+    }
+  };
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">(
     "unsupported"
   );
@@ -1285,13 +1378,6 @@ export default function HomePage() {
     }
   }, []);
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    window.localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders));
-  }, [reminders]);
-
   // Fix #5: keep the in-progress session (chat, Action Hub, coach choice) across a page refresh.
   // sessionStorage is per-tab and cleared when the tab closes, which suits private coaching content.
   const sessionRestoredRef = useRef(false);
@@ -1481,11 +1567,9 @@ export default function HomePage() {
       });
 
       const stamp = new Date().toISOString();
-      setReminders((previous) =>
-        previous.map((item) =>
-          due.some((entry) => entry.id === item.id)
-            ? { ...item, browserNotifiedAt: stamp }
-            : item
+      commitReminders(
+        reminders.map((item) =>
+          due.some((entry) => entry.id === item.id) ? { ...item, browserNotifiedAt: stamp } : item
         )
       );
     };
@@ -1979,6 +2063,60 @@ export default function HomePage() {
     }
   };
 
+  const applyTrackedAction = (record: TrackedAction) => {
+    const next = trackedActionsRef.current.some((item) => item.id === record.id)
+      ? trackedActionsRef.current.map((item) => (item.id === record.id ? record : item))
+      : [record, ...trackedActionsRef.current];
+    setTrackedActions(next);
+  };
+
+  const patchActionStatus = async (id: string, status: "open" | "done") => {
+    try {
+      const response = await fetch(`/api/actions/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status })
+      });
+      const data = (await response.json().catch(() => ({}))) as { action?: unknown; error?: string };
+      const action = parseTrackedAction(data.action);
+      if (!response.ok || !action) {
+        setActionsError(typeof data.error === "string" && data.error ? data.error : ACTION_STORAGE_ERROR);
+        return false;
+      }
+      setActionsError("");
+      applyTrackedAction(action);
+      return true;
+    } catch {
+      setActionsError(ACTION_STORAGE_ERROR);
+      return false;
+    }
+  };
+
+  const loadTrackedActions = async () => {
+    try {
+      const response = await fetch("/api/actions?limit=100", { cache: "no-store" });
+      const data = (await response.json().catch(() => ({}))) as { actions?: unknown; error?: string };
+      if (!response.ok) {
+        setTrackedActions([]);
+        setActionsError(typeof data.error === "string" && data.error ? data.error : ACTION_STORAGE_ERROR);
+        return;
+      }
+      const actions = Array.isArray(data.actions)
+        ? data.actions.map((item) => parseTrackedAction(item)).filter((item): item is TrackedAction => Boolean(item))
+        : [];
+      setActionsError("");
+      setTrackedActions(actions);
+    } catch {
+      setTrackedActions([]);
+      setActionsError(ACTION_STORAGE_ERROR);
+    }
+  };
+
+  const openingForNewSession = () => {
+    if (coachingStartModeRef.current !== "text") return INITIAL_COACH_MESSAGE;
+    return buildActionCheckIn(trackedActionsRef.current, londonToday()) ?? INITIAL_COACH_MESSAGE;
+  };
+
   const startTextSession = () => {
     if (!REQUIRE_BETA_LOGIN) {
       const sharedTestMode = isSharedTestMode();
@@ -2020,8 +2158,10 @@ export default function HomePage() {
 
       sessionActiveRef.current = true;
       setSessionActive(true);
-      setChatMessages([{ role: "assistant", content: INITIAL_COACH_MESSAGE }]);
-      chatMessagesRef.current = [{ role: "assistant", content: INITIAL_COACH_MESSAGE }];
+      const opening = openingForNewSession();
+      setChatMessages([{ role: "assistant", content: opening }]);
+      chatMessagesRef.current = [{ role: "assistant", content: opening }];
+      setPendingActionUpdates([]);
       setOpenedSessionId(null);
       setOpenedSummary(null);
       setSessionSaveFailed(false);
@@ -2072,8 +2212,10 @@ export default function HomePage() {
 
     sessionActiveRef.current = Boolean(next.activeSessionId);
     setSessionActive(Boolean(next.activeSessionId));
-    setChatMessages([{ role: "assistant", content: INITIAL_COACH_MESSAGE }]);
-    chatMessagesRef.current = [{ role: "assistant", content: INITIAL_COACH_MESSAGE }];
+    const opening = openingForNewSession();
+    setChatMessages([{ role: "assistant", content: opening }]);
+    chatMessagesRef.current = [{ role: "assistant", content: opening }];
+    setPendingActionUpdates([]);
     setOpenedSessionId(null);
     setOpenedSummary(null);
     setSessionSaveFailed(false);
@@ -2094,6 +2236,9 @@ export default function HomePage() {
   };
 
   const startSelectedSession = async () => {
+    if (coachingStartModeRef.current === "text") {
+      await loadTrackedActions();
+    }
     const started = startTextSession();
     if (!started) {
       return;
@@ -2216,6 +2361,7 @@ export default function HomePage() {
         }
 
         void loadSessionHistory();
+        void loadTrackedActions();
         if (!stillHere()) return true;
         setSessionSaveFailed(false);
         setErrorMessage("");
@@ -2355,7 +2501,26 @@ export default function HomePage() {
   useEffect(() => {
     if (screen !== "session") return;
     void loadSessionHistory();
+    void loadTrackedActions();
   }, [screen, loadSessionHistory]);
+
+  useEffect(() => {
+    const pending = reminderCompletionsToApply(reminders, trackedActions).filter(
+      (item) => !migratedActionIdsRef.current.has(item.actionId)
+    );
+    if (!pending.length) return;
+    pending.forEach((item) => migratedActionIdsRef.current.add(item.actionId));
+    void (async () => {
+      let failed = false;
+      for (const item of pending) {
+        const saved = await patchActionStatus(item.actionId, "done");
+        if (!saved) failed = true;
+      }
+      if (failed) {
+        setActionsNotice("A reminder marked done on this device was not saved. It is still marked done here only.");
+      }
+    })();
+  }, [reminders, trackedActions]);
 
   const startApp = async () => {
     setAuthError("");
@@ -2482,10 +2647,10 @@ export default function HomePage() {
     deliveryName.trim() || authenticatedBetaUsername || resolveAllowedBetaUsername(username) || "Coachee";
 
   const upsertReminder = (actionText: string, dueAtIso: string, toEmail: string) => {
-    setReminders((previous) => {
-      const existing = previous.find((item) => item.action === actionText);
-      if (existing) {
-        return previous.map((item) =>
+    const existing = reminders.find((item) => item.action === actionText);
+    if (existing) {
+      commitReminders(
+        reminders.map((item) =>
           item.id === existing.id
             ? {
                 ...item,
@@ -2494,22 +2659,23 @@ export default function HomePage() {
                 completedAt: null
               }
             : item
-        );
-      }
+        )
+      );
+      return;
+    }
 
-      return [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          action: actionText,
-          dueAt: dueAtIso,
-          toEmail,
-          createdAt: new Date().toISOString(),
-          completedAt: null,
-          browserNotifiedAt: null
-        },
-        ...previous
-      ];
-    });
+    commitReminders([
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        action: actionText,
+        dueAt: dueAtIso,
+        toEmail,
+        createdAt: new Date().toISOString(),
+        completedAt: null,
+        browserNotifiedAt: null
+      },
+      ...reminders
+    ]);
   };
 
   const requestBrowserNotificationPermission = async () => {
@@ -2533,20 +2699,47 @@ export default function HomePage() {
   };
 
   const markReminderComplete = (id: string) => {
-    setReminders((previous) =>
-      previous.map((item) =>
+    const reminder = reminders.find((item) => item.id === id);
+    const completedAt = reminder?.completedAt ?? new Date().toISOString();
+    commitReminders(
+      reminders.map((item) =>
         item.id === id
           ? {
               ...item,
-              completedAt: item.completedAt ?? new Date().toISOString()
+              completedAt
             }
           : item
       )
     );
+    if (!reminder) return;
+    const match = trackedActionsRef.current.find(
+      (action) => action.status === "open" && reminderMatchesAction(reminder, action)
+    );
+    if (!match || migratedActionIdsRef.current.has(match.id)) return;
+    migratedActionIdsRef.current.add(match.id);
+    void patchActionStatus(match.id, "done").then((ok) => {
+      if (!ok) {
+        setActionsNotice("Marked done on this device only. It was not saved.");
+      }
+    });
   };
 
   const removeReminder = (id: string) => {
-    setReminders((previous) => previous.filter((item) => item.id !== id));
+    commitReminders(reminders.filter((item) => item.id !== id));
+  };
+
+  const confirmPendingAction = async (id: string) => {
+    const saved = await patchActionStatus(id, "done");
+    if (!saved) {
+      setActionsNotice("That update was not saved. You can try again.");
+      return;
+    }
+    setActionsNotice("");
+    setPendingActionUpdates((previous) => previous.filter((item) => item.id !== id));
+  };
+
+  const dismissPendingAction = (id: string) => {
+    setPendingActionUpdates((previous) => previous.filter((item) => item.id !== id));
   };
 
   const resolveActionStartDate = (actionText: string, fallbackIndex = 0) => {
@@ -2973,6 +3166,13 @@ export default function HomePage() {
     setChatMessages(nextMessages);
     chatMessagesRef.current = nextMessages;
     setChatInput("");
+    const claimedNow = actionsClaimedDone(trimmedInput, trackedActionsRef.current);
+    if (claimedNow.length) {
+      setPendingActionUpdates((previous) => {
+        const ids = new Set(previous.map((item) => item.id));
+        return [...previous, ...claimedNow.filter((item) => !ids.has(item.id))];
+      });
+    }
 
     try {
       const isLiveVoiceTurn = coachingStartMode === "voice" && voiceChannelStatus === "connected";
@@ -3012,6 +3212,7 @@ export default function HomePage() {
         toolCalls?: unknown;
         boundary?: unknown;
         plan?: { items?: unknown; today?: string };
+        actionUpdates?: Array<{ id?: string; title?: string; status?: string }>;
       };
 
       if (!response.ok) {
@@ -3023,6 +3224,19 @@ export default function HomePage() {
       const assistantText = resolveAssistantDisplayText(assistantRaw, toolEnvelope);
       const responseToolCalls = extractAssistantToolCallsFromApi(data?.toolCalls);
       const mergedToolCalls = [...responseToolCalls, ...toolEnvelope.toolCalls];
+
+      if (Array.isArray(data?.actionUpdates)) {
+        const fromApi = data.actionUpdates.filter(
+          (item): item is { id: string; title: string; status: string } =>
+            Boolean(item) && item.status === "done" && typeof item.id === "string" && typeof item.title === "string"
+        );
+        if (fromApi.length) {
+          setPendingActionUpdates((previous) => {
+            const ids = new Set(previous.map((item) => item.id));
+            return [...previous, ...fromApi.filter((item) => !ids.has(item.id)).map(({ id, title }) => ({ id, title }))];
+          });
+        }
+      }
 
       if (assistantText) {
         const safety = isSafetyKind(data?.boundary) ? data.boundary : undefined;
@@ -3365,6 +3579,23 @@ export default function HomePage() {
                 </div>
                 </div>
 
+                {pendingActionUpdates.length > 0 ? (
+                  <div className="action-confirm-list" data-testid="action-confirm">
+                    {pendingActionUpdates.map((item) => (
+                      <div key={item.id} className="action-confirm">
+                        <p>Mark “{item.title}” as done?</p>
+                        <div className="inline-actions">
+                          <Button type="button" size="sm" onClick={() => void confirmPendingAction(item.id)}>
+                            Mark done
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" onClick={() => dismissPendingAction(item.id)}>
+                            Not yet
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 {statusMessage ? <p className="status">{statusMessage}</p> : null}
                 {errorMessage ? <p className="error" role="alert">{errorMessage}</p> : null}
                 {sessionSaveFailed && !sessionActive ? (
@@ -3385,6 +3616,12 @@ export default function HomePage() {
                 </CardHeader>
                 <CardContent>
                   <div className="session-history" data-testid="session-history">
+                    <ActionProgress
+                      actions={trackedActions}
+                      error={actionsError}
+                      notice={actionsNotice}
+                      onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
+                    />
                     {historyLoading && sessionHistory.length === 0 && !historyError ? (
                       <p className="info">Loading saved sessions…</p>
                     ) : null}
@@ -3403,7 +3640,10 @@ export default function HomePage() {
                         {sessionHistory.map((session) => {
                           const when = formatSessionWhen(session.createdAt);
                           const contextLabel = conversationContexts.find((context) => context.id === session.context)?.label;
-                          const meta = [when, contextLabel].filter(Boolean).join(" · ");
+                          const progress = sessionActionProgress(trackedActions, session.id);
+                          const meta = [when, contextLabel, progress ? `${progress.done} of ${progress.total} done` : ""]
+                            .filter(Boolean)
+                            .join(" · ");
                           const open = openedSessionId === session.id;
                           return (
                             <div
