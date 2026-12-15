@@ -109,7 +109,7 @@ describe("iMIP message", { concurrency: false }, () => {
     assert.match(alternative, /ORGANIZER;CN=Agentic Coach:mailto:coach@agenticcoach.org/);
     assert.match(alternative, /SEQUENCE:0/);
     assert.match(alternative, /CN="Doe, Jane"/);
-    assert.match(alternative, /TRIGGER:-PT30M/);
+    assert.match(alternative, /TRIGGER:-PT15M/);
     assert.doesNotMatch(alternative, /Content-Disposition: attachment/);
     assert.match(filePart, /Content-Disposition: attachment; filename="agentic-coach-action\.ics"/);
     assert.match(filePart, /text\/calendar; charset="UTF-8"; method=REQUEST/);
@@ -163,7 +163,7 @@ describe("calendar invite preparation", { concurrency: false }, () => {
     assert.match(ics, /SEQUENCE:0/);
     assert.match(ics, /CN="Doe, Jane"/);
     assert.match(ics, /DTSTART;TZID=Europe\/London:20990601T110000/);
-    assert.match(ics, /TRIGGER:-PT30M/);
+    assert.match(ics, /TRIGGER:-PT15M/);
     assert.doesNotMatch(ics, /CN=Doe\\,/);
   });
 

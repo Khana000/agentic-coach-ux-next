@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { ACTION_STORAGE_ERROR, parseActionStatusPatch } from "../../../../lib/action-record";
 import { requireAccess } from "../../../../lib/server/access";
-import { setActionStatus } from "../../../../lib/server/action-storage";
+import { validClock } from "../../../../lib/action-record";
+import { londonStart, isIsoDate, isValidRecipientEmail } from "../../../../lib/action-plan";
+import { recipientAllowListBlock } from "../../../../lib/server/delivery-guard";
+import { scheduleAction, setActionStatus } from "../../../../lib/server/action-storage";
 import { errorPayload, readJsonBody, successOf } from "../../../../lib/server/request-validation";
 import { logActionStorageError } from "../../../../lib/server/session-storage";
 
@@ -24,6 +27,33 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     return NextResponse.json({ error: parsedError.error }, { status: parsedError.status });
   }
 
+  const body = successOf(parsed).value as Record<string, unknown>;
+  if (body && Object.hasOwn(body, "dueAt")) {
+    const { dueAt, dueTime = null, reminderEmail = null } = body;
+    if (
+      (dueAt !== null && !isIsoDate(dueAt)) ||
+      (dueTime !== null && (!dueAt || !validClock(dueTime) || !londonStart(String(dueAt), dueTime))) ||
+      (reminderEmail !== null &&
+        (!dueAt ||
+          typeof reminderEmail !== "string" ||
+          !isValidRecipientEmail(reminderEmail) ||
+          recipientAllowListBlock(reminderEmail)))
+    ) {
+      return NextResponse.json({ error: "Check date, time and permitted email address." }, { status: 400 });
+    }
+    try {
+      const action = await scheduleAction(access.sid, params.id, {
+        dueAt: dueAt as string | null,
+        dueTime: dueTime as string | null,
+        reminderEmail: reminderEmail as string | null,
+      });
+      return action
+        ? NextResponse.json({ action })
+        : NextResponse.json({ error: "Action not found." }, { status: 404 });
+    } catch (error) {
+      return storageFailure(error);
+    }
+  }
   const statusResult = parseActionStatusPatch(successOf(parsed).value);
   const statusError = errorPayload(statusResult);
   if (statusError) {

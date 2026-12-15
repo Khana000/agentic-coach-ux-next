@@ -56,6 +56,7 @@ const securityHeaders = [
 
 const nextConfig = {
   reactStrictMode: true,
+  env: { NEXT_PUBLIC_UAT_RECORDING: String(process.env.VERCEL_ENV === "preview" || (!process.env.VERCEL_ENV && process.env.NEXT_PUBLIC_UAT_RECORDING === "true")) },
   async headers() {
     return [
       {

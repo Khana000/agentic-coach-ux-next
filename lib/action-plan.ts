@@ -666,6 +666,7 @@ const stableHash = (value: string) => {
 };
 
 export type IcsOptions = {
+  actionId?: string;
   now?: Date;
   method?: "PUBLISH" | "REQUEST";
   attendeeEmail?: string;
@@ -717,7 +718,7 @@ export const buildPlanIcs = (items: PlanItem[], options: IcsOptions = {}): strin
     const summary = `Coaching action: ${item.activity}`;
     lines.push(
       "BEGIN:VEVENT",
-      `UID:${stableHash(`${item.activity}|${due}|${item.time ?? ""}`)}-${icsDate(due)}@agentic-coach`,
+      options.actionId ? `UID:${options.actionId}@agentic-coach` : `UID:${stableHash(`${item.activity}|${due}|${item.time ?? ""}`)}-${icsDate(due)}@agentic-coach`,
       `DTSTAMP:${icsUtcStamp(now)}`
     );
     if (item.time && isTime(item.time)) {
@@ -751,7 +752,7 @@ export const buildPlanIcs = (items: PlanItem[], options: IcsOptions = {}): strin
       "BEGIN:VALARM",
       "ACTION:DISPLAY",
       `DESCRIPTION:${escapeIcsText(`Reminder: ${item.activity}`)}`,
-      item.time ? "TRIGGER:-PT30M" : "TRIGGER:-PT15H",
+      item.time ? (options.method === "REQUEST" ? "TRIGGER:-PT15M" : "TRIGGER:-PT30M") : "TRIGGER:-PT15H",
       "END:VALARM",
       "END:VEVENT"
     );
@@ -819,3 +820,17 @@ export const isRecipientAllowed = (email: string, allowList: string | undefined)
   const domain = email.trim().toLowerCase().split("@")[1] ?? "";
   return domains.some((allowed) => domain === allowed || domain.endsWith(`.${allowed}`));
 };
+
+/** Convert an agreed London wall time to an instant, independent of the browser zone. */
+export function londonStart(date: string, time: string): Date | null {
+  if (!isIsoDate(date) || !isTime(time)) return null;
+  const utc = Date.parse(date + "T" + time + ":00Z");
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    timeZone: PLAN_TIME_ZONE, hourCycle: "h23", hour: "2-digit", minute: "2-digit"
+  });
+  for (const offset of [3600000, 0]) {
+    const instant = new Date(utc - offset);
+    if (londonToday(instant) === date && clock.format(instant) === time) return instant;
+  }
+  return null; // Nonexistent time at the spring clock change.
+}

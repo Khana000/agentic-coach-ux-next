@@ -391,7 +391,7 @@ test(".ics: REQUEST invite quotes CN and carries the organizer, sequence and rem
   assert.equal(prop(event, "ORGANIZER").value, "mailto:coach@agenticcoach.org");
   assert.match(icsLine(plain, "ORGANIZER"), /CN=Agentic Coach/);
   assert.equal(prop(event, "SEQUENCE").value, "0");
-  assert.equal(prop(event.children.find((child) => child.name === "VALARM"), "TRIGGER").value, "-PT30M");
+  assert.equal(prop(event.children.find((child) => child.name === "VALARM"), "TRIGGER").value, "-PT15M");
 
   assert.match(icsLine(buildPlanIcs([item], { ...options, attendeeName: "Doe, Jane" }), "ATTENDEE"), /CN="Doe, Jane"/);
   assert.doesNotMatch(icsLine(buildPlanIcs([item], { ...options, attendeeName: "Doe, Jane" }), "ATTENDEE"), /\\,/);

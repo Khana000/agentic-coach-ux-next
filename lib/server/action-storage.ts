@@ -17,6 +17,11 @@ type ActionDocument = {
   status: ActionStatus;
   completedAt: Date | string | null;
   dueAt: string | null;
+  dueTime?: string | null;
+  reminderEmail?: string | null;
+  scheduleVersion?: number;
+  invitedVersion?: number;
+  remindedOn?: string;
   createdAt: Date | string;
   updatedAt: Date | string;
 };
@@ -33,12 +38,14 @@ export const toPublicAction = (doc: ActionDocument) => ({
   title: doc.title,
   status: doc.status === "done" ? ("done" as const) : ("open" as const),
   completedAt: asIso(doc.completedAt),
+  dueTime: doc.dueTime ?? null,
+  reminderEmail: doc.reminderEmail ?? null,
   dueAt: typeof doc.dueAt === "string" ? doc.dueAt : null,
   createdAt: asIso(doc.createdAt),
   updatedAt: asIso(doc.updatedAt)
 });
 
-const collectionFor = async () => {
+export const collectionFor = async () => {
   const client = await getMongoClient();
   return client.db(dbName()).collection<ActionDocument>(COLLECTION);
 };
@@ -86,6 +93,7 @@ const upsertDraft = async (
     title: draft.title,
     status: "open",
     completedAt: null,
+    dueTime: draft.dueTime ?? null,
     dueAt: draft.dueAt,
     createdAt: now,
     updatedAt: now
@@ -121,3 +129,16 @@ export const setActionStatus = async (
   if (!updated) return { ok: false, error: "Action not found.", status: 404 };
   return { ok: true, action: toPublicAction(updated) };
 };
+
+export async function scheduleAction(ownerId: string, id: string, schedule: {
+  dueAt: string | null; dueTime: string | null; reminderEmail: string | null
+}) {
+  if (!ObjectId.isValid(id)) return null;
+  const collection = await collectionFor();
+  const updated = readUpdated(await collection.findOneAndUpdate(
+    { _id: new ObjectId(id), ownerId },
+    { $set: { ...schedule, updatedAt: new Date() }, $inc: { scheduleVersion: 1 } },
+    { returnDocument: "after" }
+  ));
+  return updated ? toPublicAction(updated) : null;
+}

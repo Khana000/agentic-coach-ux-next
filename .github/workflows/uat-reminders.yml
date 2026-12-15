@@ -1,0 +1,26 @@
+name: UAT action reminders
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency: uat-action-reminders
+jobs:
+  deliver:
+    if: vars.UAT_REMINDERS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --omit=dev
+      - run: node --import ./tests/register-ts.mjs scripts/reminders.mjs
+        env:
+          MONGO_DB_CONNECTION_STRING: ${{ secrets.UAT_MONGO_DB_CONNECTION_STRING }}
+          MONGO_DB_NAME: ${{ vars.UAT_MONGO_DB_NAME }}
+          CALENDAR_FROM_EMAIL: ${{ secrets.CALENDAR_FROM_EMAIL }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          DELIVERY_ALLOWED_RECIPIENTS: ${{ secrets.UAT_DELIVERY_ALLOWED_RECIPIENTS }}

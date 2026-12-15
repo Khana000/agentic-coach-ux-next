@@ -1,7 +1,7 @@
 // Agreed coaching actions, shared by the browser and /api/actions.
 // Pure helpers only: ids, status, check-in wording and reminder matching. No secrets.
 
-import { formatDueDate, isIsoDate, isSafetySignpostingText } from "./action-plan";
+import { parseTimeOfDay, formatDueDate, isIsoDate, isSafetySignpostingText } from "./action-plan";
 import { isPlainObject } from "./server/request-validation";
 
 export const ACTION_STORAGE_ERROR = "Action storage is temporarily unavailable.";
@@ -17,11 +17,15 @@ export type TrackedAction = {
   status: ActionStatus;
   completedAt: string | null;
   dueAt: string | null;
+  dueTime?: string | null;
+  reminderEmail?: string | null;
 };
 
 export type AgreedAction = {
   title: string;
   dueAt: string | null;
+  dueTime?: string | null;
+  reminderEmail?: string | null;
 };
 
 export type ActionDraft = AgreedAction & {
@@ -39,16 +43,26 @@ export const normaliseActionTitle = (value: string) => value.replace(/\s+/g, " "
 
 export const actionKeyFor = (title: string) => normaliseActionTitle(title).toLowerCase();
 
-const pushAgreed = (items: AgreedAction[], title: string, dueAt: unknown) => {
+export const validClock = (value: unknown): value is string =>
+  typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+export const londonClock = (now = new Date()) =>
+  new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format(now);
+
+export const dueReminder = (action: AgreedAction & {status: ActionStatus}, today: string, time: string) =>
+  action.status === "open" && !!action.dueAt &&
+  (action.dueAt < today || (action.dueAt === today && (action.dueTime || "09:00") <= time));
+
+const pushAgreed = (items: AgreedAction[], title: string, dueAt: unknown, time?: unknown) => {
   const text = normaliseActionTitle(title);
   if (text.length < 3 || isSafetySignpostingText(text)) return;
   if (items.some((item) => item.title.toLowerCase() === text.toLowerCase())) return;
   if (items.length >= MAX_AGREED_ACTIONS) return;
-  items.push({ title: text, dueAt: isIsoDate(dueAt) ? dueAt : null });
+  items.push({ title: text, ...(isIsoDate(dueAt) && validClock(time) ? {dueTime: time} : {}), dueAt: isIsoDate(dueAt) ? dueAt : null });
 };
 
 type SessionActionSource = {
-  plan?: Array<{ activity?: string; dueDate?: string | null }> | null;
+  plan?: Array<{ activity?: string; dueDate?: string | null; time?: string | null }> | null;
   planConfirmed?: boolean;
   actionHubItems?: string[] | null;
   actionDueDates?: Record<string, string> | null;
@@ -62,7 +76,7 @@ export const agreedActionsFromSession = (payload: SessionActionSource): AgreedAc
   const items: AgreedAction[] = [];
   if (payload.planConfirmed && Array.isArray(payload.plan)) {
     for (const item of payload.plan) {
-      pushAgreed(items, String(item?.activity ?? ""), item?.dueDate ?? null);
+      pushAgreed(items, String(item?.activity ?? ""), item?.dueDate ?? null, item?.time);
     }
     return items;
   }
@@ -73,7 +87,7 @@ export const agreedActionsFromSession = (payload: SessionActionSource): AgreedAc
       const due = payload.actionDueDates
         ? Object.entries(payload.actionDueDates).find(([key]) => key.toLowerCase() === title.toLowerCase())?.[1]
         : undefined;
-      pushAgreed(items, title, due);
+      pushAgreed(items, title, due, parseTimeOfDay(title));
     }
   }
   return items;
@@ -105,6 +119,8 @@ export const parseTrackedAction = (value: unknown): TrackedAction | null => {
     title,
     status,
     completedAt,
+    dueTime: validClock(value.dueTime) ? value.dueTime : null,
+    reminderEmail: typeof value.reminderEmail === "string" ? value.reminderEmail : null,
     dueAt: isIsoDate(value.dueAt) ? value.dueAt : null
   };
 };

@@ -22,3 +22,10 @@
 .action-confirm{display:grid;gap:6px;padding:8px 10px;border:1px solid #3b5a55;border-radius:12px;background:#102822}
 .action-confirm p{margin:0;font-size:12px;line-height:1.4;color:#e7f4ef;overflow-wrap:anywhere}
 .action-confirm .inline-actions{margin:0}
+.action-editor,.uat-panel{font-size:13px;line-height:1.5;color:#d5ebe3;min-width:0}
+.action-editor summary,.uat-panel summary{cursor:pointer;color:#b5efda;padding:6px 0}
+.action-editor .form-grid,.uat-panel .form-grid{display:grid;gap:8px;min-width:0;margin:8px 0}
+.action-editor input,.uat-panel textarea{width:100%;min-width:0}
+.action-progress-item>span{min-width:0;overflow-wrap:anywhere}
+.action-progress-item strong{color:#fed7aa;font-size:12px}
+.uat-panel{padding:8px 14px;background:#13242c;border:1px solid #3b5a55;border-radius:14px}

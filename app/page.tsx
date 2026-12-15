@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { acceptsPlan as isPlanApprovedMessage, spokenProposal, statedCommitments } from "../lib/agreement";
+import { dueReminder, londonClock } from "../lib/action-record";
+import { londonStart, resolveDueDate } from "../lib/action-plan";
+import { useUatRecorder } from "../components/uat-recorder";
+import { ScheduleEditor } from "../components/schedule-editor";
 import { Orbit, ArrowUpRight } from "lucide-react";
 import { AccessGate } from "../components/access-gate";
 import { CoachingLanding } from "../components/coaching-landing";
@@ -165,9 +170,6 @@ const PLAN_NEGATIVE_PATTERN = /\b(don't|do not|not now|no plan|without plan)\b/i
 const PLAN_OUTPUT_PATTERN = /^#{1,6}\s*(reflection|focus plan|first step|action plan|development plan)\b/im;
 const PLAN_TRANSFER_SIGNAL_PATTERN =
   /\b(action plan|focus plan|owner\s*:|deadline\s*:|success signal\s*:|action\s*\d+\s*[:\-]|(?:one|two|three|four|five)\.)\b/i;
-const PLAN_APPROVAL_PATTERN =
-  /\b(i agree|agreed|approve|approved|yes|yeah|yep|ok|okay|sounds good|sounds fine|looks good|looks fine|go ahead|proceed|let'?s do it|finali[sz]e|confirm|works for me|good plan|all good|happy with (it|that|the plan)|i'?m happy|i am happy|fine with (it|that|the plan)|i'?m fine|i am fine|that'?s fine|thats fine)\b/i;
-const PLAN_REJECTION_PATTERN = /\b(don't agree|do not agree|not now|decline|reject|nope|no)\b/i;
 const END_SESSION_PROMPT_PATTERN = /\bwould you like to end (the )?coaching session now\??\b/i;
 const END_SESSION_APPROVAL_PATTERN =
   /\b(yes|yeah|yep|ok|okay|sure|please|go ahead|do it|end it|end session|stop|close|finish)\b/i;
@@ -664,18 +666,12 @@ const parseActionDueDateInput = (raw: string) => {
 
   const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateOnlyMatch) {
-    const year = Number(dateOnlyMatch[1]);
-    const month = Number(dateOnlyMatch[2]);
-    const day = Number(dateOnlyMatch[3]);
-    const localDate = new Date(year, month - 1, day, 9, 0, 0, 0);
-    return Number.isNaN(localDate.getTime()) ? null : localDate;
+    return londonStart(trimmed, "09:00");
   }
 
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
-
-const isPlanApprovedMessage = (text: string) => PLAN_APPROVAL_PATTERN.test(text.trim());
 
 const isPlanRejectedMessage = (text: string) => {
   const normalized = text.trim().toLowerCase();
@@ -709,22 +705,6 @@ const buildActionPlanSignature = (items: string[]) =>
   normalizeActionItems(items)
     .map((item) => item.toLowerCase())
     .join("||");
-
-const collectTranscriptActions = (messages: ChatMessage[]) => {
-  const collected: string[] = [];
-  messages.forEach((message) => {
-    if (message.role !== "assistant" || isSafetyReplyMessage(message)) {
-      return;
-    }
-    extractActionItemsFromText(message.content).forEach((item) => collected.push(item));
-    const hasPlanSignal =
-      PLAN_OUTPUT_PATTERN.test(message.content) || /does this action plan work for you\??/i.test(message.content);
-    if (hasPlanSignal) {
-      extractActionItemsFromPlanNarrative(message.content).forEach((item) => collected.push(item));
-    }
-  });
-  return normalizeActionItems(collected);
-};
 
 const formatSessionWhen = (value: unknown) => {
   const date = new Date(String(value ?? ""));
@@ -774,14 +754,20 @@ function ActionProgress({
   actions,
   error,
   notice,
-  onToggle
+  onToggle, onSchedule
 }: {
   actions: TrackedAction[];
   error: string;
   notice: string;
+  onSchedule: (id: string, patch: object) => Promise<boolean>;
   onToggle: (action: TrackedAction) => void;
 }) {
-  const today = londonToday();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = londonToday(now);
   const grouped = splitActions(actions, today);
   const groups = [
     { id: "overdue", label: "Overdue", items: grouped.overdue },
@@ -807,7 +793,7 @@ function ActionProgress({
             <div key={group.id} className="action-progress-group">
               <p className="action-progress-label">{group.label}</p>
               {group.items.map((action) => (
-                <label key={action.id} className="action-progress-item" data-testid="action-progress-item">
+                <div key={action.id} className="action-progress-item" data-testid="action-progress-item">
                   <input
                     type="checkbox"
                     checked={action.status === "done"}
@@ -820,9 +806,12 @@ function ActionProgress({
                       {action.dueAt
                         ? `${isActionOverdue(action, today) ? "Overdue" : "Due"} ${formatDueDate(action.dueAt)}`
                         : "No date yet"}
+                      {action.dueTime && " · " + action.dueTime + " UK"}
                     </span>
+                    {dueReminder(action, today, londonClock(now)) && <strong role="status">Reminder · Due now or overdue</strong>}
+                    {action.status === "open" && <ScheduleEditor action={action} save={onSchedule} />}
                   </span>
-                </label>
+                </div>
               ))}
             </div>
           ))}
@@ -833,6 +822,7 @@ function ActionProgress({
 }
 
 export default function HomePage() {
+  const recorder = useUatRecorder();
   const [screen, setScreen] = useState<AppScreen>("cover");
 
   const [username, setUsername] = useState("");
@@ -904,6 +894,7 @@ export default function HomePage() {
   const [hubFeedback, setHubFeedbackState] = useState<HubFeedback | null>(null);
   // Structured action plan from the chat API: editable in the Action Hub, then confirmed and added to calendars.
   const [planDraft, setPlanDraftState] = useState<PlanItem[] | null>(null);
+  const proposalTurn = useRef(-1);
   const [planConfirmed, setPlanConfirmedState] = useState(false);
   const [planFeedback, setPlanFeedback] = useState<{ tone: "error" | "success"; text: string } | null>(null);
   const planDraftRef = useRef<PlanItem[] | null>(null);
@@ -953,39 +944,6 @@ export default function HomePage() {
     () => [...reminders].sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime()),
     [reminders]
   );
-  const transcriptActionItems = useMemo(() => {
-    const collected: string[] = [];
-
-    chatMessages.forEach((message) => {
-      // Skip user turns and safety replies: helplines, HR and GP signposting are not coaching actions.
-      if (message.role !== "assistant" || isSafetyReplyMessage(message)) {
-        return;
-      }
-
-      extractActionItemsFromText(message.content).forEach((item) => {
-        collected.push(item);
-      });
-
-      const hasPlanSignal =
-        PLAN_OUTPUT_PATTERN.test(message.content) ||
-        /does this action plan work for you\??/i.test(message.content);
-      if (hasPlanSignal) {
-        extractActionItemsFromPlanNarrative(message.content).forEach((item) => {
-          collected.push(item);
-        });
-      }
-    });
-
-    return normalizeActionItems(collected);
-  }, [chatMessages]);
-  const hasTranscriptItemsNotInHub = useMemo(
-    () =>
-      transcriptActionItems.some(
-        (item) => !actionHubItems.some((existing) => existing.toLowerCase() === item.toLowerCase())
-      ),
-    [transcriptActionItems, actionHubItems]
-  );
-
   const clearPendingActionPlan = () => {
     pendingPlanSignatureRef.current = "";
     pendingPlanItemsRef.current = [];
@@ -997,7 +955,7 @@ export default function HomePage() {
     signatureHint?: string,
     options?: { autoImported?: boolean }
   ) => {
-    const normalized = normalizeActionItems(rawItems);
+    const normalized = normalizeActionItems(signatureHint?.startsWith("structured:") ? rawItems : [...actionHubItemsRef.current, ...rawItems]);
     if (normalized.length === 0) {
       return false;
     }
@@ -1010,6 +968,7 @@ export default function HomePage() {
     appliedPlanSignatureRef.current = signature;
     clearPendingActionPlan();
     setExecutionToolsEnabled(true);
+    actionHubItemsRef.current = normalized;
     setActionHubItems(normalized);
     setStatusMessage(
       options?.autoImported
@@ -1017,27 +976,6 @@ export default function HomePage() {
         : "Action plan finalised and moved to Action Hub. Add the coachee email and set due date per action."
     );
     return true;
-  };
-
-  const importTranscriptActionsToHub = () => {
-    if (transcriptActionItems.length === 0) {
-      setErrorMessage("No action bullets found in transcript yet.");
-      return;
-    }
-
-    const currentItems = actionHubItems;
-    const mergedItems = normalizeActionItems([...currentItems, ...transcriptActionItems]);
-    const addedCount = mergedItems.length - currentItems.length;
-    if (addedCount <= 0) {
-      setStatusMessage("Action Hub is already synced with transcript actions.");
-      setErrorMessage("");
-      return;
-    }
-
-    setExecutionToolsEnabled(true);
-    setActionHubItems(mergedItems);
-    setStatusMessage(`Imported ${addedCount} transcript action${addedCount === 1 ? "" : "s"} into Action Hub.`);
-    setErrorMessage("");
   };
 
   const updatePlanItem = (index: number, patch: Partial<PlanItem>) => {
@@ -1119,10 +1057,11 @@ export default function HomePage() {
       return;
     }
 
-    setChatMessages((previous) => {
+    {
+      const previous = chatMessagesRef.current;
       const last = previous[previous.length - 1];
       if (last && last.role === role && last.content.trim() === content) {
-        return previous;
+        return;
       }
       // The voice agent speaks its own greeting on connect. If the transcript still only holds the
       // built-in text greeting, replace it so the user doesn't see two welcomes.
@@ -1132,9 +1071,10 @@ export default function HomePage() {
         previous[0].role === "assistant" &&
         previous[0].content === INITIAL_COACH_MESSAGE;
       const next = replacesBuiltInGreeting ? [{ role, content }] : [...previous, { role, content }];
+      recorder.log(role, content);
       chatMessagesRef.current = next;
-      return next;
-    });
+      setChatMessages(next);
+    }
   };
 
   // Fix #3: no hard-coded ElevenLabs IDs. The agent comes from the server's allow-list via the token
@@ -1160,6 +1100,7 @@ export default function HomePage() {
       }
     },
     onError: (message) => {
+      recorder.log("connection", "error");
       const resolved =
         typeof message === "string" && message.trim() ? message : "Voice channel error.";
       setVoiceChannelStatus("disconnected");
@@ -1167,9 +1108,11 @@ export default function HomePage() {
       setErrorMessage(resolved);
     },
     onModeChange: ({ mode }) => {
+      recorder.log("mode", mode);
       setIsVoiceAgentSpeaking(mode === "speaking");
     },
     onStatusChange: ({ status }) => {
+      recorder.log("connection", status);
       if (status === "connected") {
         setVoiceChannelStatus("connected");
         return;
@@ -1236,7 +1179,7 @@ export default function HomePage() {
         setExecutionToolsEnabled(true);
       }
 
-      if (pendingPlanSignatureRef.current && pendingPlanItemsRef.current.length > 0) {
+      if (pendingPlanAssistantIndexRef.current === chatMessagesRef.current.length - 1 && pendingPlanSignatureRef.current && pendingPlanItemsRef.current.length > 0) {
         const normalizedMessage = rawMessage.trim();
         if (isPlanRejectedMessage(normalizedMessage)) {
           clearPendingActionPlan();
@@ -1590,31 +1533,18 @@ export default function HomePage() {
       return;
     }
 
-    const recentAssistantWindow = [...chatMessages]
-      .reverse()
-      .filter((message) => message.role === "assistant" && !isSafetyReplyMessage(message))
-      .slice(0, 4)
-      .reverse()
-      .map((message) => message.content)
-      .join("\n\n");
-
+    if (pendingPlanAssistantIndexRef.current === chatMessages.length - 1 && pendingPlanItemsRef.current.length) return;
+    clearPendingActionPlan();
+    const recentAssistantWindow = lastMessage.content;
+    const spoken = spokenProposal(recentAssistantWindow);
     const planItemsFromMessage = normalizeActionItems([
+      ...spoken,
       ...extractActionItemsFromText(recentAssistantWindow),
       ...extractActionItemsFromPlanNarrative(recentAssistantWindow),
       ...extractPlanItemsFromToolRaw(recentAssistantWindow).map((item) => item.action)
     ]);
     const hasPlanSignal = hasPlanTransferSignal(recentAssistantWindow, planItemsFromMessage.length);
-    const hasPlanStructureSignal =
-      /(?:^|\s)(?:\d+[.)]|first\b|second\b|third\b|action\s*\d*[:\-]|step\s*\d*[:\-]|focus plan|first step)/im.test(
-        recentAssistantWindow
-      );
-    const minimumPlanItemCount = executionToolsEnabled ? 1 : 3;
-    const hasLikelyPlanContent =
-      planItemsFromMessage.length >= minimumPlanItemCount &&
-      (executionToolsEnabled || hasPlanStructureSignal);
-    if ((!hasPlanSignal && !hasLikelyPlanContent) || planItemsFromMessage.length === 0) {
-      return;
-    }
+    if (!planItemsFromMessage.length || (!spoken.length && !hasPlanSignal)) return;
 
     const signature = buildActionPlanSignature(planItemsFromMessage);
 
@@ -1631,24 +1561,11 @@ export default function HomePage() {
     pendingPlanAssistantIndexRef.current = chatMessages.length - 1;
     setExecutionToolsEnabled(true);
 
-    const latestUserMessage =
-      [...chatMessages]
-        .reverse()
-        .find((message) => message.role === "user")?.content ?? "";
-    const alreadyAgreed = Boolean(latestUserMessage) && isPlanApprovedMessage(latestUserMessage);
-
-    if (alreadyAgreed) {
-      if (finalizeActionPlan(planItemsFromMessage, signature, { autoImported: true })) {
-        setErrorMessage("");
-      }
-      return;
-    }
-
     setStatusMessage(
       "Action plan ready. If the coachee says yes/okay/fine, it will transfer automatically to Action Hub."
     );
     setErrorMessage("");
-  // finalizeActionPlan and executionToolsEnabled are intentionally excluded to prevent transfer-loop reprocessing.
+  // Only a new assistant turn should propose a plan.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatMessages]);
 
@@ -1661,7 +1578,7 @@ export default function HomePage() {
     // "Yes / that works" after a structured plan confirms it (with its dates) into the Action Hub.
     if (planDraftRef.current?.length) {
       const reply = lastMessage.content.trim();
-      if (!planConfirmedRef.current && reply && !isPlanRejectedMessage(reply) && isPlanApprovedMessage(reply)) {
+      if (proposalTurn.current === chatMessages.length - 1 && !planConfirmedRef.current && reply && !isPlanRejectedMessage(reply) && isPlanApprovedMessage(reply)) {
         confirmStructuredPlan();
       }
       return;
@@ -1671,7 +1588,7 @@ export default function HomePage() {
       return;
     }
 
-    if (chatMessages.length - 1 < pendingPlanAssistantIndexRef.current) {
+    if (chatMessages.length - 2 !== pendingPlanAssistantIndexRef.current) {
       return;
     }
 
@@ -1685,57 +1602,6 @@ export default function HomePage() {
     }
 
     finalizeActionPlan(pendingPlanItemsRef.current, pendingPlanSignatureRef.current);
-  // finalizeActionPlan is intentionally excluded to avoid duplicate finalize attempts on callback identity changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatMessages]);
-
-  useEffect(() => {
-    const lastMessage = chatMessages[chatMessages.length - 1];
-    if (lastMessage?.role !== "user") {
-      return;
-    }
-
-    const text = lastMessage.content.trim();
-    if (!text || isPlanRejectedMessage(text) || !isPlanApprovedMessage(text)) {
-      return;
-    }
-
-    if (pendingPlanSignatureRef.current || planDraftRef.current?.length) {
-      return;
-    }
-
-    const recentAssistantWindow = [...chatMessages]
-      .slice(0, -1)
-      .reverse()
-      .filter((message) => message.role === "assistant" && !isSafetyReplyMessage(message))
-      .slice(0, 6)
-      .reverse()
-      .map((message) => message.content)
-      .join("\n\n");
-    if (!recentAssistantWindow.trim()) {
-      return;
-    }
-
-    const planItems = normalizeActionItems([
-      ...extractActionItemsFromText(recentAssistantWindow),
-      ...extractActionItemsFromPlanNarrative(recentAssistantWindow),
-      ...extractPlanItemsFromToolRaw(recentAssistantWindow).map((item) => item.action)
-    ]);
-    const hasPlanSignal = hasPlanTransferSignal(recentAssistantWindow, planItems.length);
-    const canAutoImportFromExecutionMode = executionToolsEnabled && planItems.length > 0;
-    if (!hasPlanSignal && !canAutoImportFromExecutionMode) {
-      return;
-    }
-    if (planItems.length === 0) {
-      return;
-    }
-
-    const signature = buildActionPlanSignature(planItems);
-    if (!signature || signature === appliedPlanSignatureRef.current) {
-      return;
-    }
-
-    finalizeActionPlan(planItems, signature);
   // finalizeActionPlan is intentionally excluded to avoid duplicate finalize attempts on callback identity changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatMessages]);
@@ -2089,12 +1955,12 @@ export default function HomePage() {
     setTrackedActions(next);
   };
 
-  const patchActionStatus = async (id: string, status: "open" | "done") => {
+  const patchActionStatus = async (id: string, status: "open" | "done" | object) => {
     try {
       const response = await fetch(`/api/actions/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status })
+        body: JSON.stringify(typeof status === "string" ? { status } : status)
       });
       const data = (await response.json().catch(() => ({}))) as { action?: unknown; error?: string };
       const action = parseTrackedAction(data.action);
@@ -2272,6 +2138,7 @@ export default function HomePage() {
   };
 
   const releaseActiveSession = () => {
+    recorder.stop();
     if (!REQUIRE_BETA_LOGIN) {
       if (isSharedTestMode()) {
         const trialUser = "TestUser";
@@ -2322,11 +2189,12 @@ export default function HomePage() {
     const messages = chatMessagesRef.current.map((message) => ({ ...message }));
     const epoch = sessionEpochRef.current;
     const plan = planDraftRef.current;
-    const hub = actionHubItemsRef.current.length
-      ? actionHubItemsRef.current
-      : plan?.length
-        ? []
-        : collectTranscriptActions(messages);
+    const hub = normalizeActionItems([...actionHubItemsRef.current, ...statedCommitments(messages)]);
+    const dates = { ...actionDueDatesRef.current };
+    for (const title of hub) {
+      const date = resolveDueDate(title, londonToday());
+      if (date && !(title in dates)) dates[title] = date;
+    }
     const prepared = prepareSessionSave({
       messages,
       context: conversationContextRef.current,
@@ -2335,7 +2203,7 @@ export default function HomePage() {
       plan: plan ?? undefined,
       planConfirmed: Boolean(plan?.length && planConfirmedRef.current),
       actionHubItems: hub,
-      actionDueDates: actionDueDatesRef.current
+      actionDueDates: dates
     });
     const preparedError = errorPayload(prepared);
     if (preparedError) {
@@ -2454,7 +2322,7 @@ export default function HomePage() {
         setPlanDraft(restoredPlan);
         setPlanConfirmed(Boolean(data.planConfirmed));
         setExecutionToolsEnabled(true);
-        setActionHubItems(restoredPlan.map((item) => item.activity));
+        setActionHubItems(data.planConfirmed ? restoredPlan.map((item) => item.activity) : []);
         setActionDueDates(
           Object.fromEntries(restoredPlan.filter((item) => item.dueDate).map((item) => [item.activity, item.dueDate as string]))
         );
@@ -2653,6 +2521,7 @@ export default function HomePage() {
   };
 
   const openCover = () => {
+    recorder.stop();
     if (coachingStartModeRef.current === "voice" || voiceChannelStatus !== "disconnected") {
       void stopVoiceSession();
     }
@@ -2762,6 +2631,8 @@ export default function HomePage() {
   };
 
   const resolveActionStartDate = (actionText: string, fallbackIndex = 0) => {
+    const planned = planDraftRef.current?.find(item => item.activity === actionText);
+    if (planned?.dueDate) return londonStart(planned.dueDate, planned.time || "09:00");
     const actionSpecificDate = actionDueDates[actionText]?.trim() ?? "";
     if (actionSpecificDate) {
       const explicit = parseActionDueDateInput(actionSpecificDate);
@@ -3097,7 +2968,7 @@ export default function HomePage() {
       new Map(toolCalls.map((toolCall) => [`${normalizeToolCallName(toolCall.name)}:${toolCall.raw}`, toolCall])).values()
     );
 
-    let savedPlanActions = 0;
+
     let shouldEndSession = false;
 
     for (const toolCall of dedupedCalls) {
@@ -3123,26 +2994,13 @@ export default function HomePage() {
           pendingPlanItemsRef.current = actionOnlyItems;
           pendingPlanAssistantIndexRef.current = Math.max(0, chatMessagesRef.current.length - 1);
 
-          const latestUserMessage =
-            [...chatMessagesRef.current]
-              .reverse()
-              .find((message) => message.role === "user")?.content ?? "";
-          const alreadyAgreed = Boolean(latestUserMessage) && isPlanApprovedMessage(latestUserMessage);
-
-          if (alreadyAgreed && finalizeActionPlan(actionOnlyItems, signature, { autoImported: true })) {
-            savedPlanActions += actionOnlyItems.length;
-          }
         }
       } else if (name === "end_session") {
         shouldEndSession = true;
       }
     }
 
-    if (savedPlanActions > 0) {
-      setStatusMessage(
-        `Action plan imported to Action Hub (${savedPlanActions} action${savedPlanActions === 1 ? "" : "s"}).`
-      );
-    } else if (dedupedCalls.some((toolCall) => normalizeToolCallName(toolCall.name) === "save_action_plan")) {
+    if (dedupedCalls.some((toolCall) => normalizeToolCallName(toolCall.name) === "save_action_plan")) {
       setStatusMessage(
         "Action plan ready. Awaiting coachee confirmation (yes/okay/fine) to transfer to Action Hub."
       );
@@ -3182,6 +3040,7 @@ export default function HomePage() {
     setIsChatting(true);
 
     const nextMessages: ChatMessage[] = [...chatMessagesRef.current, { role: "user", content: trimmedInput }];
+    recorder.log("user", trimmedInput);
     setChatMessages(nextMessages);
     chatMessagesRef.current = nextMessages;
     setChatInput("");
@@ -3268,11 +3127,13 @@ export default function HomePage() {
         // authoritative here: re-resolving dateText on the client could contradict them (D12).
         const planItems = !safety && data?.plan ? normalisePlanItems(data.plan.items, londonToday(), { restore: true }) : [];
         if (planItems.length > 0) {
+          proposalTurn.current = updatedMessages.length;
           setPlanDraft(planItems);
           setPlanConfirmed(false);
           setPlanFeedback(null);
           setStatusMessage("Your action plan is in the Action Hub. Check the dates, then confirm it or reply yes.");
         }
+        recorder.log("assistant", assistantMessage.content);
         setChatMessages(updatedMessages);
         chatMessagesRef.current = updatedMessages;
       }
@@ -3628,6 +3489,7 @@ export default function HomePage() {
             </Card>
 
             <div className="session-sidebar">
+              {recorder.panel}
               <Card>
                 <CardHeader>
                   <CardTitle>Session history</CardTitle>
@@ -3635,12 +3497,6 @@ export default function HomePage() {
                 </CardHeader>
                 <CardContent>
                   <div className="session-history" data-testid="session-history">
-                    <ActionProgress
-                      actions={trackedActions}
-                      error={actionsError}
-                      notice={actionsNotice}
-                      onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
-                    />
                     {historyLoading && sessionHistory.length === 0 && !historyError ? (
                       <p className="info">Loading saved sessions…</p>
                     ) : null}
@@ -3713,10 +3569,17 @@ export default function HomePage() {
               <Card>
                 <CardHeader>
                   <CardTitle>Action Hub</CardTitle>
-                  <CardDescription>Action plans requested during coaching are shown here.</CardDescription>
+                  <CardDescription>Agreed actions are saved when your session ends. Times are UK local time.</CardDescription>
                 </CardHeader>
                 <CardContent className="form-grid">
-                  {planDraft && planDraft.length > 0 ? (
+                    <ActionProgress
+                      onSchedule={patchActionStatus}
+                      actions={trackedActions}
+                      error={actionsError}
+                      notice={actionsNotice}
+                      onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
+                    />
+                  {sessionActive && planDraft && planDraft.length > 0 ? (
                     <section className="plan-panel" aria-labelledby="plan-panel-title" data-testid="plan-panel">
                       <div className="plan-panel-head">
                         <h3 id="plan-panel-title">Your action plan</h3>
@@ -3838,16 +3701,11 @@ export default function HomePage() {
                       </p>
                     </section>
                   ) : null}
-                  {planDraft && planDraft.length > 0 && !planConfirmed ? null : !executionToolsEnabled ? (
+                  {!sessionActive || (planDraft && planDraft.length > 0 && !planConfirmed) ? null : !executionToolsEnabled ? (
                     <>
                       <p className="info">
                         Your action plan will appear here. Ask your coach for one, or choose “Create action plan” under Session actions.
                       </p>
-                      {transcriptActionItems.length > 0 && !planDraft?.length ? (
-                        <Button type="button" variant="outline" onClick={importTranscriptActionsToHub}>
-                          Import {transcriptActionItems.length} action{transcriptActionItems.length === 1 ? "" : "s"} from transcript
-                        </Button>
-                      ) : null}
                     </>
                   ) : actionHubItems.length === 0 ? (
                     <>
@@ -3855,19 +3713,9 @@ export default function HomePage() {
                         No actions in Action Hub yet. Confirm the proposed plan (for example: yes / okay / fine)
                         and it will transfer here automatically.
                       </p>
-                      {transcriptActionItems.length > 0 && !planDraft?.length ? (
-                        <Button type="button" variant="outline" onClick={importTranscriptActionsToHub}>
-                          Import {transcriptActionItems.length} action{transcriptActionItems.length === 1 ? "" : "s"} from transcript
-                        </Button>
-                      ) : null}
                     </>
                   ) : (
                     <>
-                      {hasTranscriptItemsNotInHub && !planDraft?.length ? (
-                        <Button type="button" variant="outline" onClick={importTranscriptActionsToHub}>
-                          Sync additional actions from transcript
-                        </Button>
-                      ) : null}
                       <div className="field">
                         <Label htmlFor="delivery-email">Recipient email</Label>
                         <Input
