@@ -83,22 +83,91 @@ export function dateRequestActions(text: string): string[] {
   return new Set(cleaned.map((p) => p.toLowerCase())).size === cleaned.length ? cleaned : [];
 }
 
-/** Numbered voice plans speak timing and success criteria inline. */
+
+const FOLLOWING_WEEKDAY = /\b(?:the )?following (monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i;
+const WEEKDAYS = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
+const resolvedSpokenDate = (timing: string, today: string, previous: string | null) => {
+  const chained = timing.match(FOLLOWING_WEEKDAY);
+  if (chained) {
+    if (!previous) return null;
+    const date = new Date(previous + "T00:00:00Z");
+    const target = WEEKDAYS.indexOf(chained[1].toLowerCase());
+    const delta = (target - date.getUTCDay() + 7) % 7 || 7;
+    date.setUTCDate(date.getUTCDate() + delta);
+    return date.toISOString().slice(0,10);
+  }
+  if (/\b(?:following|after (?:that|the first)|a few|sometime|if|unless)\b/i.test(timing)) return null;
+  return resolveDueDate(timing.replace(/end of the next month/i, "end of next month")
+    .replace(/\b(\w+\s+(?:days?|weeks?|months?))\s+from now\b/i, "in $1"), today);
+};
+
+/** Structured labels and natural ordinals are both used by the live voice model. */
 export function numberedVoicePlan(text: string, today: string): PlanItem[] {
-  const markers = Array.from(text.matchAll(/\b(?:action|step)\s+(one|two|three|four|five|six|[1-6])\s*[:.]?\s*/gi));
-  const items = [];
+  const labelled = Array.from(text.matchAll(/\b(?:action|step)\s+(one|two|three|four|five|six|[1-6])\s*[:,.]?\s*/gi));
+  const hasPlanFrame = /\b(?:here(?:'s| is) (?:a |the |your )?(?:\w+ ){0,3}plan|(?:our|the|your) action plan)\b/i.test(text)
+    || isVoicePlanConfirmationQuestion(text);
+  const ordinal = hasPlanFrame
+    ? Array.from(text.matchAll(/\b(?:first|second|third|fourth|fifth|sixth|finally)[,:]?\s+(?:you (?:will|can|could|should)|you['’]ll)\s+/gi))
+    : [];
+  const markers = labelled.length ? labelled : ordinal.length >= 2 ? ordinal : [];
+  const items: Array<{activity: string; dueDate: string | null}> = [];
   for (let index = 0; index < markers.length; index++) {
     const marker = markers[index];
     const body = text.slice(marker.index! + marker[0].length, markers[index + 1]?.index).trim();
-    const activity = body.split(/(?:,\s*(?:owned by|with (?:a |the )?(?:deadline|due date)|due by|and (?:the )?success)|[.!?](?=\s|$)|\n)/i)[0].trim();
-    if (activity.length < 3 || /^(?:sorry|do(?:n't| not)|skip|cancel|ignore|is that|has no|you can decide)\b/i.test(activity)) continue;
-    const timing = body.match(/\b(?:deadline|due date)\s+(?:of\s+|is\s+)?([^,.!?;]+)/i)?.[1]
-      ?? body.match(/\bdue\s+(?:by|on)\s+([^,.!?;]+)/i)?.[1];
-    items.push({ activity, dueDate: resolveDueDate((timing ?? activity).replace(/end of the next month/i, "end of next month").replace(/\b(\w+\s+(?:days?|weeks?|months?))\s+from now\b/i, "in $1"), today) });
+    const clause = body.split(/[.!?](?=\s|$)|\n/)[0].trim();
+    const activity = clause.split(/\s*,?\s+\b(?:owned by|with (?:a |the )?(?:deadline|due date)|due (?:by|on)|and (?:the )?success)\b/i)[0]
+      .split(/\s+(?:by|on)\s+(?=(?:(?:the )?(?:next|following|this)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|end|january|february|march|april|may|june|july|august|september|october|november|december|\d{1,4}[-/]))/i)[0]
+      .replace(/[,:;]+$/, "").trim();
+    if (activity.length < 3 || /\b(?:don't|do not|shouldn't|should not|skip|cancel|ignore|unless)\b/i.test(clause)
+      || /^(?:sorry|is that|has no|you can decide|maybe|if)\b/i.test(activity)) continue;
+    const timing = clause.match(/\b(?:deadline|due date)\s+(?:of\s+|is\s+)?([^,.!?;]+)/i)?.[1]
+      ?? clause.match(/\b(?:due\s+)?(?:by|on)\s+([^,.!?;]+)/i)?.[1];
+    const dueDate = resolvedSpokenDate(timing ?? activity, today, items[items.length-1]?.dueDate ?? null);
+    items.push({activity, dueDate});
   }
   return normalisePlanItems(items, today, { restore: true });
 }
 
 export function isVoicePlanConfirmationQuestion(text: string) {
   return /\b(?:does (?:this|that|the) (?:action plan |plan )?work for you|are you (?:happy|fine|comfortable) with (?:it|this|that|the plan)|do you (?:agree with|want to confirm) (?:it|this|that|the plan))\b/i.test(text);
+}
+
+const asksVoiceEnd = (text: string) => /\bwould you like to end (?:the )?coaching session now\b/i.test(text);
+const stripVoiceFillers = (text: string) => text.trim().replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, "");
+const voicePlanAssent = (text: string) =>
+  acceptsPlan(text) || /^(?:yes|yeah|yep)[,\s]+(?:it|that|this) (?:does|works)[.!]?$/i.test(stripVoiceFillers(text));
+
+/** Replay only explicit consent to a bounded assistant proposal. The same rules recover older saves. */
+export function acceptedVoicePlan(
+  messages: readonly { role: string; content: string }[],
+  today: string,
+  latestOnly = false
+): PlanItem[] {
+  let pending: PlanItem[] = [];
+  let accepted: PlanItem[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const {role,content} = messages[i];
+    if (role === "assistant") {
+      if (asksVoiceEnd(content)) {
+        pending = [];
+        continue;
+      }
+      const items = numberedVoicePlan(content, today);
+      if (items.length) pending = normalisePlanItems([...pending, ...items], today, { restore: true });
+      else if (!isVoicePlanConfirmationQuestion(content)) pending = [];
+    } else if (role === "user") {
+      if (pending.length && voicePlanAssent(content)) {
+        if (!latestOnly || i === messages.length - 1) accepted = pending;
+      }
+      pending = [];
+    }
+  }
+  return accepted;
+}
+
+export function isVoiceEndApproval(text: string) {
+  const utterance = stripVoiceFillers(text);
+  if (/\b(?:don't|do not|not yet|no|never|if|unless|maybe|instead)\b/i.test(utterance)) return false;
+  return /^(?:yes|yeah|yep|sure|okay|ok)(?:[,\s]+please)?[.!]?\s*$/i.test(utterance)
+    || /^(?:yes|yeah|yep)(?:[,\s]+please)?[.!;,]?\s+(?:just\s+)?(?:please\s+)?make sure\b[^?]*\baction hubs?\b[^?]*[.!]?$/i.test(utterance);
 }

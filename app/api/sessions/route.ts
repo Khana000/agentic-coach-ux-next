@@ -112,9 +112,10 @@ export async function POST(request: Request) {
         )).upsertedId
       : (await sessionCollection.insertOne(session)).insertedId;
     sessionId = (insertedId ?? id).toString();
+    let actions: Awaited<ReturnType<typeof saveSessionActions>> = [];
     if (agreed.length) {
       try {
-        await saveSessionActions(access.sid, sessionId, agreed, now);
+        actions = await saveSessionActions(access.sid, sessionId, agreed, now);
       } catch (actionError) {
         try {
           if (insertedId) await sessionCollection.deleteOne({ _id: insertedId, ownerId: access.sid });
@@ -128,7 +129,8 @@ export async function POST(request: Request) {
     const { ownerId: _ownerId, ...publicSession } = session;
     return NextResponse.json({
       id: sessionId,
-      ...publicSession
+      ...publicSession,
+      actions
     });
   } catch (error) {
     return storageFailure("save", error);

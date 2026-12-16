@@ -1,7 +1,7 @@
 // Run with: npm run test:boundary
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptsPlan, isVoicePlanConfirmationQuestion, numberedVoicePlan, dateRequestActions, requestsActionTransfer, transferDueDates } from "../lib/agreement.ts";
+import { acceptedVoicePlan, isVoiceEndApproval, acceptsPlan, isVoicePlanConfirmationQuestion, numberedVoicePlan, dateRequestActions, requestsActionTransfer, transferDueDates } from "../lib/agreement.ts";
 import { reminderCompletionsToApply } from "../lib/action-record.ts";
 import { ObjectId } from "mongodb";
 import { __setMongoClientForTests } from "../lib/mongodb.ts";
@@ -449,6 +449,43 @@ test("ordinary spoken agreement saves numbered actions on ending without a trans
     assert.equal(saved.status, 200);
     const response = await listActions(request("http://localhost/api/actions"));
     const {actions} = await response.json();
+    assert.deepEqual(actions.map(({title,dueAt}) => [title,dueAt]), plan.map(({activity,dueDate}) => [activity,dueDate]));
+  } finally { __setMongoClientForTests(null); }
+});
+
+test("natural ordinal voice plan survives contextual yes and close with chained due dates", async () => {
+  const planText = "Here is a simple plan. First, you will draft a five-minute sketch of the inventory report by next Friday. Second, you will share the sketch with three trusted colleagues by the following Tuesday to see if it is useful. Does this work for you?";
+  const accepted = [{role:"assistant",content:planText}, {role:"user",content:"Yes, it does."}];
+  const closing = "Yes, please. Just make sure I can see it in the Action Hubs, please.";
+  const messages = [...accepted, {role:"assistant",content:"Would you like to end the coaching session now?"}, {role:"user",content:closing}];
+  assert.equal(isVoiceEndApproval(closing),true);
+  assert.equal(isVoiceEndApproval("Yes, please, if those deadlines work."),false);
+  assert.equal(isVoiceEndApproval("Yes, please, don't end yet."),false);
+  const day = "2026-12-16";
+  const plan = acceptedVoicePlan(accepted,day,true);
+  assert.deepEqual(plan.map(({activity,dueDate}) => [activity,dueDate]), [
+    ["draft a five-minute sketch of the inventory report","2026-12-25"],
+    ["share the sketch with three trusted colleagues","2026-12-29"],
+  ]);
+  assert.deepEqual(acceptedVoicePlan(messages,day),plan);
+  assert.equal(acceptedVoicePlan(messages,day,true).length,0);
+  for (const content of ["Yes it does, if the team agrees.", "No, it doesn't.", "Maybe, I could check."]) {
+    assert.deepEqual(acceptedVoicePlan([{role:"assistant",content:planText},{role:"user",content}],day), []);
+  }
+  assert.equal(acceptedVoicePlan([{role:"assistant",content:"First you will review it. Second you will tell me more."},{role:"user",content:"Yes, it does."}],day).length,0);
+  const unresolved = numberedVoicePlan("Here is a plan. First, you will draft the sketch whenever you can. Second, you will share it by the following Tuesday. Does this work for you?",day);
+  assert.deepEqual(unresolved.map(({dueDate}) => dueDate),[null,null]);
+  const metadata = numberedVoicePlan("Action one, Outline the schedule owned by you with a deadline of the end of next month and the success signal is a clear draft. Action two Pilot the rota owned by you with a deadline of two months from now and the success signal is two handovers.",day);
+  assert.deepEqual(metadata.map(({activity,dueDate}) => [activity,dueDate]),[
+    ["Outline the schedule","2027-01-31"],["Pilot the rota","2027-02-16"]
+  ]);
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    const saved = await createSession(request("http://localhost/api/sessions",{
+      method:"POST",json:saveBody({style:"voice",messages,planConfirmed:true,plan})
+    }));
+    assert.equal(saved.status,200);
+    const {actions} = await (await listActions(request("http://localhost/api/actions"))).json();
     assert.deepEqual(actions.map(({title,dueAt}) => [title,dueAt]), plan.map(({activity,dueDate}) => [activity,dueDate]));
   } finally { __setMongoClientForTests(null); }
 });

@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { acceptsPlan as isPlanApprovedMessage, dateRequestActions, isVoicePlanConfirmationQuestion, numberedVoicePlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
+import { acceptsPlan as isPlanApprovedMessage, acceptedVoicePlan, dateRequestActions, isVoiceEndApproval, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
+import { RecoverActions } from "../components/recover-actions";
 import { ScheduleEditor } from "../components/schedule-editor";
 import { Orbit, ArrowUpRight } from "lucide-react";
 import { AccessGate } from "../components/access-gate";
@@ -1088,7 +1089,6 @@ export default function HomePage() {
       ? process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_FEMALE?.trim()
       : process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_MALE?.trim()) || undefined;
 
-  const spokenPlanRef = useRef<{ epoch: number; items: PlanItem[] } | null>(null);
   const actionTransferRef = useRef<{ epoch: number; id: string; pending?: Promise<void> } | null>(null);
 
   const transferVoiceActions = (request: string) => {
@@ -1238,18 +1238,6 @@ export default function HomePage() {
         }
 
         if (assistantText) {
-          const epoch = sessionEpochRef.current;
-          const currentPlan = spokenPlanRef.current?.epoch === epoch ? spokenPlanRef.current : null;
-          const spokenItems = isSafetyReplyMessage({ role: "assistant", content: assistantText })
-            ? [] : numberedVoicePlan(assistantText, londonToday());
-          if (spokenItems.length && !END_SESSION_PROMPT_PATTERN.test(assistantText)) {
-            const previous = currentPlan?.items ?? [];
-            const items = normalisePlanItems([...previous, ...spokenItems], londonToday(), { restore: true });
-            spokenPlanRef.current = { epoch, items };
-            awaitingEndSessionApprovalRef.current = false;
-          } else if (!currentPlan || !isVoicePlanConfirmationQuestion(assistantText) || END_SESSION_PROMPT_PATTERN.test(assistantText)) {
-            spokenPlanRef.current = null;
-          }
           appendLiveMessage("assistant", assistantText);
           if (END_SESSION_PROMPT_PATTERN.test(assistantText)) {
             awaitingEndSessionApprovalRef.current = true;
@@ -1274,17 +1262,8 @@ export default function HomePage() {
         return;
       }
 
-      const proposed = spokenPlanRef.current?.epoch === sessionEpochRef.current ? spokenPlanRef.current : null;
-      spokenPlanRef.current = null;
-      if (proposed && !awaitingEndSessionApprovalRef.current && isPlanApprovedMessage(rawMessage)) {
-        appendLiveMessage("user", rawMessage);
-        setPlanDraft(proposed.items);
-        confirmStructuredPlan();
-        return;
-      }
-
       if (awaitingEndSessionApprovalRef.current) {
-        if (isEndSessionApprovedMessage(rawMessage.replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, ""))) {
+        if (isVoiceEndApproval(rawMessage) || isEndSessionApprovedMessage(rawMessage)) {
           awaitingEndSessionApprovalRef.current = false;
           appendLiveMessage("user", rawMessage);
           endTextSession(COACH_ENDING_MESSAGE);
@@ -1293,6 +1272,19 @@ export default function HomePage() {
         if (END_SESSION_REJECTION_PATTERN.test(rawMessage)) {
           awaitingEndSessionApprovalRef.current = false;
         }
+      }
+
+      const proposed = !awaitingEndSessionApprovalRef.current
+        ? acceptedVoicePlan([...chatMessagesRef.current.filter((message) => !isSafetyReplyMessage(message)),
+          { role: "user", content: rawMessage }], londonToday(), true) : [];
+      if (proposed.length) {
+        appendLiveMessage("user", rawMessage);
+        setPlanDraft(proposed);
+        if (confirmStructuredPlan()) {
+          setStatusMessage("Plan agreed. Your actions will save when you end coaching.");
+          setActionsNotice("Plan agreed. Action Hub will confirm once the actions are saved.");
+        }
+        return;
       }
 
       if (PLAN_INTENT_PATTERN.test(rawMessage) && !PLAN_NEGATIVE_PATTERN.test(rawMessage)) {
@@ -2372,6 +2364,7 @@ export default function HomePage() {
           summary?: SessionSummary;
           plan?: PlanItem[];
           planConfirmed?: boolean;
+          actions?: unknown[];
         };
         const id = typeof data.id === "string" ? data.id : "";
         if (!response.ok || !id || id.startsWith("fallback-")) {
@@ -2402,7 +2395,20 @@ export default function HomePage() {
             setExecutionToolsEnabled(true);
           }
         }
-        setStatusMessage("Session saved. You can reopen it from Session history.");
+        const savedActions = Array.isArray(data.actions)
+          ? data.actions.map(parseTrackedAction).filter((action) => action?.sessionId === id)
+          : [];
+        if (savedActions.length) {
+          setActionsNotice("Saved to Action Hub: " + savedActions.map((action) =>
+            action?.dueAt ? action.title + " (due " + formatDueDate(action.dueAt) + ")" : action?.title
+          ).join("; ") + ".");
+          setStatusMessage("Session and " + savedActions.length + (savedActions.length === 1 ? " action saved." : " actions saved."));
+        } else {
+          if (body.planConfirmed && body.plan?.length) {
+            setActionsNotice("Session saved, but Action Hub did not confirm the agreed actions.");
+          }
+          setStatusMessage("Session saved. You can reopen it from Session history.");
+        }
         return true;
       } catch {
         if (stillHere()) {
@@ -3684,6 +3690,7 @@ export default function HomePage() {
                         })}
                       </div>
                     ) : null}
+                    {openedSessionId && <RecoverActions key={openedSessionId} sessionId={openedSessionId} onSaved={() => void loadTrackedActions()} />}
                     {openedSummary && ((openedSummary.insights?.length ?? 0) > 0 || (openedSummary.actions?.length ?? 0) > 0 || (openedSummary.bullets?.length ?? 0) > 0) ? (
                       <section className="session-summary" aria-label="Saved session summary" data-testid="session-summary">
                         <h3>Summary</h3>
@@ -3719,6 +3726,7 @@ export default function HomePage() {
                       notice={actionsNotice}
                       onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
                     />
+                  <RecoverActions onSaved={() => void loadTrackedActions()} />
                   {sessionActive && planDraft && planDraft.length > 0 ? (
                     <section className="plan-panel" aria-labelledby="plan-panel-title" data-testid="plan-panel">
                       <div className="plan-panel-head">
