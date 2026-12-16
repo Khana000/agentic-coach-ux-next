@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { ACTION_STORAGE_ERROR, parseActionStatusPatch } from "../../../../lib/action-record";
-import { requireAccess } from "../../../../lib/server/access";
+import { DELIVERY_LIMITS, requireAccess } from "../../../../lib/server/access";
 import { validClock } from "../../../../lib/action-record";
 import { londonStart, isIsoDate, isValidRecipientEmail } from "../../../../lib/action-plan";
 import { recipientAllowListBlock } from "../../../../lib/server/delivery-guard";
 import { scheduleAction, setActionStatus } from "../../../../lib/server/action-storage";
 import { errorPayload, readJsonBody, successOf } from "../../../../lib/server/request-validation";
 import { logActionStorageError } from "../../../../lib/server/session-storage";
+
+import { deliverReminders } from "../../../../lib/server/reminder-job";
 
 export const dynamic = "force-dynamic";
 
@@ -70,5 +72,30 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     return NextResponse.json({ action: successOf(updated).action });
   } catch (error) {
     return storageFailure(error);
+  }
+}
+
+
+export async function POST(request: Request, { params }: { params: { id: string } }) {
+  const access = requireAccess(request, DELIVERY_LIMITS());
+  if (!access.ok) return access.response;
+  const parsed = await readJsonBody(request);
+  const parseError = errorPayload(parsed);
+  if (parseError) return NextResponse.json({ error: parseError.error }, { status: parseError.status });
+  const body = successOf(parsed).value as Record<string, unknown>;
+  const expected = typeof body?.updatedAt === "string" ? new Date(body.updatedAt) : new Date(NaN);
+  if (!Number.isFinite(expected.getTime())) return NextResponse.json({ error: "Reload the saved schedule." }, { status: 400 });
+  try {
+    const result = await deliverReminders(new Date(), fetch, { id: params.id, ownerId: access.sid, expected });
+    if (result.stale) return NextResponse.json({ error: "The saved schedule changed. Reload before sending." }, { status: 409 });
+    if (result.retryAfterSeconds) return NextResponse.json({ error: "Too many invites to this address. Try again later." }, {
+      status: 429, headers: { "Retry-After": String(result.retryAfterSeconds) }
+    });
+    if (result.failed) return NextResponse.json({ error: "Calendar invite delivery failed." }, { status: 502 });
+    if (result.sent || result.alreadySent) return NextResponse.json({ ok: true, alreadySent: !!result.alreadySent });
+    return NextResponse.json({ error: "No eligible future schedule found. Save a date and approved email first." }, { status: 404 });
+  } catch (error) {
+    logActionStorageError("update", error);
+    return NextResponse.json({ error: "Calendar invites are unavailable." }, { status: 503 });
   }
 }

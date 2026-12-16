@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import getMongoClient from "../lib/mongodb.ts";
 import { POST } from "../app/api/sessions/route.ts";
 import { GET } from "../app/api/actions/route.ts";
-import { PATCH } from "../app/api/actions/[id]/route.ts";
+import { PATCH, POST as sendInvite } from "../app/api/actions/[id]/route.ts";
 import { deliverReminders } from "../lib/server/reminder-job.ts";
 import { scheduleAction } from "../lib/server/action-storage.ts";
 
@@ -48,6 +48,47 @@ try {
     assert.equal((await patch({ ...schedule, ...bad })).status, 400);
   assert.equal((await patch(schedule)).status, 200);
   assert.equal((await list())[0].dueTime, "11:30");
+  const sendRequest = async () => request("POST", { updatedAt: (await list())[0].updatedAt });
+  const sendParams = { params: { id: saved.id } };
+  const origFetch = globalThis.fetch;
+  const invitations = [];
+  globalThis.fetch = async (url, opts) => {
+    assert.equal(url, "https://api.resend.com/emails");
+    invitations.push({ payload: JSON.parse(opts.body), key: opts.headers["Idempotency-Key"] });
+    return new Response(null, { status: 200 });
+  };
+  try {
+    const ownerAction = await mongo.db(process.env.MONGO_DB_NAME).collection("actions").findOne({});
+    const foreign = { ...ownerAction, ownerId: "foreign-owner" };
+    delete foreign._id;
+    const newId = (await mongo.db(process.env.MONGO_DB_NAME).collection("actions").insertOne(foreign)).insertedId;
+    assert.equal((await sendInvite(await sendRequest(), { params: { id: String(newId) } })).status, 404);
+    await mongo.db(process.env.MONGO_DB_NAME).collection("actions").deleteOne({ _id: newId });
+    assert.equal((await sendInvite(request("POST", {updatedAt: "2000-01-01T00:00:00Z"}), sendParams)).status, 409);
+    assert.equal((await sendInvite(await sendRequest(), sendParams)).status, 200);
+    assert.equal((await sendInvite(await sendRequest(), sendParams)).status, 200);
+    assert.equal((await patch(schedule)).status, 200);
+    assert.equal((await sendInvite(await sendRequest(), sendParams)).status, 200);
+    assert.equal(invitations.length, 1);
+    assert.deepEqual(invitations[0].payload.to, [email]);
+    assert.equal(invitations[0].key, saved.id + "-invite-1");
+    const immediateIcs = Buffer.from(invitations[0].payload.attachments[0].content, "base64").toString();
+    assert.match(immediateIcs, /DTSTART;TZID=Europe\/London:20270702T113000/);
+    assert.match(immediateIcs, /TRIGGER:-PT15M/);
+    assert.equal((await deliverReminders(new Date("2027-06-02"), globalThis.fetch)).sent, 0);
+    assert.equal(invitations.length, 1);
+    process.env.DELIVERY_RATE_LIMIT_PER_RECIPIENT = "1";
+    assert.equal((await patch({ ...schedule, dueAt: "2027-07-03" })).status, 200);
+    assert.equal((await sendInvite(await sendRequest(), sendParams)).status, 429);
+    assert.equal(invitations.length, 1);
+    delete process.env.DELIVERY_RATE_LIMIT_PER_RECIPIENT;
+    assert.equal((await patch(schedule)).status, 200);
+    // Reset only the synthetic database fixture for the scheduled retry tests below.
+    await mongo.db(process.env.MONGO_DB_NAME).collection("actions").updateOne({ _id: ownerAction._id }, { $unset: { invitedVersion: 1 } });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  console.log("Explicit invite, ownership, deduplication and London ICS passed");
   const sent = [];
   const run = (date) =>
     deliverReminders(new Date(date), async (_, opts) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { acceptsPlan as isPlanApprovedMessage, dateRequestActions, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
+import { acceptsPlan as isPlanApprovedMessage, dateRequestActions, isVoicePlanConfirmationQuestion, numberedVoicePlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
@@ -1088,6 +1088,7 @@ export default function HomePage() {
       ? process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_FEMALE?.trim()
       : process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_MALE?.trim()) || undefined;
 
+  const spokenPlanRef = useRef<{ epoch: number; items: PlanItem[] } | null>(null);
   const actionTransferRef = useRef<{ epoch: number; id: string; pending?: Promise<void> } | null>(null);
 
   const transferVoiceActions = (request: string) => {
@@ -1237,6 +1238,18 @@ export default function HomePage() {
         }
 
         if (assistantText) {
+          const epoch = sessionEpochRef.current;
+          const currentPlan = spokenPlanRef.current?.epoch === epoch ? spokenPlanRef.current : null;
+          const spokenItems = isSafetyReplyMessage({ role: "assistant", content: assistantText })
+            ? [] : numberedVoicePlan(assistantText, londonToday());
+          if (spokenItems.length && !END_SESSION_PROMPT_PATTERN.test(assistantText)) {
+            const previous = currentPlan?.items ?? [];
+            const items = normalisePlanItems([...previous, ...spokenItems], londonToday(), { restore: true });
+            spokenPlanRef.current = { epoch, items };
+            awaitingEndSessionApprovalRef.current = false;
+          } else if (!currentPlan || !isVoicePlanConfirmationQuestion(assistantText) || END_SESSION_PROMPT_PATTERN.test(assistantText)) {
+            spokenPlanRef.current = null;
+          }
           appendLiveMessage("assistant", assistantText);
           if (END_SESSION_PROMPT_PATTERN.test(assistantText)) {
             awaitingEndSessionApprovalRef.current = true;
@@ -1261,8 +1274,17 @@ export default function HomePage() {
         return;
       }
 
+      const proposed = spokenPlanRef.current?.epoch === sessionEpochRef.current ? spokenPlanRef.current : null;
+      spokenPlanRef.current = null;
+      if (proposed && !awaitingEndSessionApprovalRef.current && isPlanApprovedMessage(rawMessage)) {
+        appendLiveMessage("user", rawMessage);
+        setPlanDraft(proposed.items);
+        confirmStructuredPlan();
+        return;
+      }
+
       if (awaitingEndSessionApprovalRef.current) {
-        if (isEndSessionApprovedMessage(rawMessage)) {
+        if (isEndSessionApprovedMessage(rawMessage.replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, ""))) {
           awaitingEndSessionApprovalRef.current = false;
           appendLiveMessage("user", rawMessage);
           endTextSession(COACH_ENDING_MESSAGE);

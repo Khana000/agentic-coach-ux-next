@@ -1,7 +1,7 @@
 // Run with: npm run test:boundary
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dateRequestActions, requestsActionTransfer, transferDueDates } from "../lib/agreement.ts";
+import { acceptsPlan, isVoicePlanConfirmationQuestion, numberedVoicePlan, dateRequestActions, requestsActionTransfer, transferDueDates } from "../lib/agreement.ts";
 import { reminderCompletionsToApply } from "../lib/action-record.ts";
 import { ObjectId } from "mongodb";
 import { __setMongoClientForTests } from "../lib/mongodb.ts";
@@ -416,4 +416,39 @@ test("concurrent successful transfers racing the same insert return the same act
     const listed = (await (await listActions(request("http://localhost/api/actions"))).json()).actions;
     assert.equal(listed.length, 2);
   } finally { releaseFirst(); __setMongoClientForTests(null); }
+});
+
+test("ordinary spoken agreement saves numbered actions on ending without a transfer command", async () => {
+  const planMessage = "Action one: Review the inventory checklist, owned by you, with a deadline of the end of next month, and the success signal is fewer gaps. Action two: Pilot the team rota in one department, owned by you, with a deadline of two months from now, and the success signal is handovers recorded.";
+  const confirmation = "Does this work for you?";
+  const assent = "Yeah, I’m fine with it.";
+  assert.equal(isVoicePlanConfirmationQuestion(confirmation), true);
+  assert.equal(acceptsPlan(assent), true);
+  for (const disallowed of ["Yeah, I'm not fine with it.", "I'm fine with it if the team agrees.", "I guess I'm fine with it, but not yet.", "No, I am fine with the first one only."]) {
+    assert.equal(acceptsPlan(disallowed), false);
+  }
+  assert.equal(acceptsPlan("Uh, yes, please."), true);
+  const plan = numberedVoicePlan(planMessage, "2026-12-16");
+  assert.deepEqual(plan.map(({activity,dueDate}) => [activity,dueDate]), [
+    ["Review the inventory checklist","2027-01-31"],
+    ["Pilot the team rota in one department","2027-02-16"],
+  ]);
+  const messages = [
+    { role:"user", content:"I need a practical plan." },
+    { role:"assistant", content:planMessage },
+    { role:"assistant", content:confirmation },
+    { role:"user", content:assent },
+    { role:"assistant", content:"Would you like to end the coaching session now?" },
+    { role:"user", content:"Uh, yes, please." },
+  ];
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    const saved = await createSession(request("http://localhost/api/sessions", {
+      method:"POST", json:saveBody({style:"voice", messages, planConfirmed:acceptsPlan(assent),plan})
+    }));
+    assert.equal(saved.status, 200);
+    const response = await listActions(request("http://localhost/api/actions"));
+    const {actions} = await response.json();
+    assert.deepEqual(actions.map(({title,dueAt}) => [title,dueAt]), plan.map(({activity,dueDate}) => [activity,dueDate]));
+  } finally { __setMongoClientForTests(null); }
 });

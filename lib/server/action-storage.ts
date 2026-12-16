@@ -143,10 +143,16 @@ export async function scheduleAction(ownerId: string, id: string, schedule: {
 }) {
   if (!ObjectId.isValid(id)) return null;
   const collection = await collectionFor();
+  const scope = { _id: new ObjectId(id), ownerId, pendingAttempt: { $exists: false as const } };
   const updated = readUpdated(await collection.findOneAndUpdate(
-    { _id: new ObjectId(id), ownerId },
+    { ...scope, $or: [
+      { dueAt: { $ne: schedule.dueAt } },
+      { dueTime: { $ne: schedule.dueTime } },
+      { reminderEmail: { $ne: schedule.reminderEmail } }
+    ] },
     { $set: { ...schedule, updatedAt: new Date() }, $inc: { scheduleVersion: 1 } },
     { returnDocument: "after" }
   ));
-  return updated ? toPublicAction(updated) : null;
+  const action = updated ?? await collection.findOne(scope);
+  return action ? toPublicAction(action) : null;
 }

@@ -15,6 +15,28 @@ export function ScheduleEditor({
   const [email, setEmail] = useState(action.reminderEmail || "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const canSend = Boolean(action.dueAt && action.reminderEmail && action.updatedAt &&
+    date === action.dueAt && (time || null) === (action.dueTime || null) &&
+    email.trim() === action.reminderEmail);
+
+  const sendInvite = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/actions/" + encodeURIComponent(action.id), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ updatedAt: action.updatedAt })
+      });
+      const body = await response.json();
+      setNotice(response.ok ? (body.alreadySent ? "Invite already sent" : "Invite accepted for delivery") :
+        (body.error || "Could not send invite"));
+    } catch {
+      setNotice("Could not send invite");
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <details className="action-editor" onChange={() => setNotice("")}>
       <summary>Edit schedule</summary>
@@ -49,12 +71,15 @@ export function ScheduleEditor({
           <Input type="email" disabled={!date} value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
         <p className="info">
-          Default time is 09:00. Add an email to request an invite and daily reminders until done. Requires
-          delivery setup. Clear the email to stop.
+          Default time is 09:00 UK time. Save an approved email to enable scheduled invites and reminders if
+          delivery is configured. To send a calendar invite now, use the separate button after saving.
         </p>
         <Button type="submit" disabled={busy}>
           Save schedule
         </Button>
+        {canSend && <Button type="button" variant="outline" disabled={busy} onClick={sendInvite}>
+          Send calendar invite to {action.reminderEmail}
+        </Button>}
         <span role="status">{notice}</span>
       </form>
     </details>

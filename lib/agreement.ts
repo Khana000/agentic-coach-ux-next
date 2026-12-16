@@ -1,4 +1,4 @@
-import { resolveDueDate } from "./action-plan";
+import { normalisePlanItems, resolveDueDate, type PlanItem } from "./action-plan";
 
 // A reply can accept only the proposal immediately preceding it.
 export function acceptsPlan(reply: string) {
@@ -6,8 +6,9 @@ export function acceptsPlan(reply: string) {
     .trim()
     .toLowerCase()
     .replace(/’/g, "'")
+    .replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, "")
     .replace(/[.!]+$/, "");
-  return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
+  return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) fine with (?:it|that|this|the plan)|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
     answer,
   );
 }
@@ -80,4 +81,24 @@ export function dateRequestActions(text: string): string[] {
   if (parts.some((p) => !p || /\b(?:and|or)\b/i.test(p))) return [];
   const cleaned = parts.map((p) => p[0].toUpperCase() + p.slice(1));
   return new Set(cleaned.map((p) => p.toLowerCase())).size === cleaned.length ? cleaned : [];
+}
+
+/** Numbered voice plans speak timing and success criteria inline. */
+export function numberedVoicePlan(text: string, today: string): PlanItem[] {
+  const markers = Array.from(text.matchAll(/\b(?:action|step)\s+(one|two|three|four|five|six|[1-6])\s*[:.]?\s*/gi));
+  const items = [];
+  for (let index = 0; index < markers.length; index++) {
+    const marker = markers[index];
+    const body = text.slice(marker.index! + marker[0].length, markers[index + 1]?.index).trim();
+    const activity = body.split(/(?:,\s*(?:owned by|with (?:a |the )?(?:deadline|due date)|due by|and (?:the )?success)|[.!?](?=\s|$)|\n)/i)[0].trim();
+    if (activity.length < 3 || /^(?:sorry|do(?:n't| not)|skip|cancel|ignore|is that|has no|you can decide)\b/i.test(activity)) continue;
+    const timing = body.match(/\b(?:deadline|due date)\s+(?:of\s+|is\s+)?([^,.!?;]+)/i)?.[1]
+      ?? body.match(/\bdue\s+(?:by|on)\s+([^,.!?;]+)/i)?.[1];
+    items.push({ activity, dueDate: resolveDueDate((timing ?? activity).replace(/end of the next month/i, "end of next month").replace(/\b(\w+\s+(?:days?|weeks?|months?))\s+from now\b/i, "in $1"), today) });
+  }
+  return normalisePlanItems(items, today, { restore: true });
+}
+
+export function isVoicePlanConfirmationQuestion(text: string) {
+  return /\b(?:does (?:this|that|the) (?:action plan |plan )?work for you|are you (?:happy|fine|comfortable) with (?:it|this|that|the plan)|do you (?:agree with|want to confirm) (?:it|this|that|the plan))\b/i.test(text);
 }
