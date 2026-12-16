@@ -1,3 +1,4 @@
+import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 import { agreedActionsFromSession, ACTION_STORAGE_ERROR } from "../../../lib/action-record";
 import { requireAccess } from "../../../lib/server/access";
@@ -63,7 +64,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: parsedError.error }, { status: parsedError.status });
   }
 
-  const prepared = prepareSessionSave(successOf(parsed).value);
+  const raw = successOf(parsed).value;
+  const draftId = typeof raw.clientSessionId === "string" && /^[0-9a-f]{24}$/.test(raw.clientSessionId)
+    ? new ObjectId(raw.clientSessionId)
+    : null;
+  if ((raw.clientSessionId !== undefined || raw.transferActionsOnly === true) && !draftId) {
+    return NextResponse.json({ error: "Invalid coaching session identifier." }, { status: 400 });
+  }
+  const prepared = prepareSessionSave(raw);
   const preparedError = errorPayload(prepared);
   if (preparedError) {
     return NextResponse.json({ error: preparedError.error }, { status: preparedError.status });
@@ -81,15 +89,35 @@ export async function POST(request: Request) {
   try {
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const result = await db.collection(COLLECTION).insertOne(session);
-    const sessionId = result.insertedId.toString();
+    const id = draftId ?? new ObjectId();
+    let sessionId = id.toString();
     const agreed = agreedActionsFromSession(payload);
+    if (raw.transferActionsOnly === true) {
+      if (!agreed.length) return NextResponse.json({ error: "No agreed actions to transfer." }, { status: 400 });
+      try {
+        const actions = await saveSessionActions(access.sid, sessionId, agreed, now);
+        return NextResponse.json({ id: sessionId, actions });
+      } catch (error) {
+        logActionStorageError("save", error);
+        return NextResponse.json({ error: ACTION_STORAGE_ERROR }, { status: 503 });
+      }
+    }
+    const { createdAt, ownerId, ...mutableSession } = session;
+    const sessionCollection = db.collection(COLLECTION);
+    const insertedId = draftId
+      ? (await sessionCollection.updateOne(
+          { _id: id, ownerId },
+          { $set: mutableSession, $setOnInsert: { createdAt } },
+          { upsert: true }
+        )).upsertedId
+      : (await sessionCollection.insertOne(session)).insertedId;
+    sessionId = (insertedId ?? id).toString();
     if (agreed.length) {
       try {
         await saveSessionActions(access.sid, sessionId, agreed, now);
       } catch (actionError) {
         try {
-          await db.collection(COLLECTION).deleteOne({ _id: result.insertedId, ownerId: access.sid });
+          if (insertedId) await sessionCollection.deleteOne({ _id: insertedId, ownerId: access.sid });
         } catch (rollbackError) {
           logSessionStorageError("delete", rollbackError);
         }

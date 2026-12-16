@@ -2,11 +2,7 @@
 
 ## Session test
 
-Use the preview in desktop Chrome or Edge with headphones. With consent, expand **UAT recording** before starting the conversation. Choose **Record tab and microphone**, select the coaching tab, enable tab audio and allow microphone access. Browser screen capture requires a tab video track, but the recorder receives audio tracks only. Use **Add timestamped note** while testing. Stop recording or end coaching and download both files before navigating away or refreshing. Treat both as sensitive. The recording is held in browser memory. Normal coaching and session storage continue independently.
-
-The JSON includes a UTC start time, elapsed milliseconds, transcript events, connection and agent mode changes, notes, and approximate microphone and tab sound transitions. The meters sample every 50 ms and mark quiet after about 200 ms. Noise, tab throttling and other audio can affect them. A transcript-to-reply interval includes client and service delays. It cannot identify the internal speech, model or synthesis stage on its own.
-
-The recorder is available in development and Vercel preview builds. For a local production build set NEXT_PUBLIC_UAT_RECORDING=true at build time.
+Use the UAT preview with headphones. With consent, expand **UAT recording** before starting the conversation, choose **Record session audio** and allow microphone access. No screen or tab sharing is required. End coaching or stop recording, then download the audio and text transcript before navigating away or refreshing. Check playback for both voices. The recorder uses the coach’s audio stream, whether the session uses WebRTC or WebSocket. If the coach stream cannot be found, the app warns that only microphone audio was captured. Treat both files as sensitive. They are held in browser memory. Normal coaching and session storage are independent.
 
 ## Action Hub
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 
-type Entry = { ms: number; event: string; value: string; sinceUserTranscriptMs?: number };
+type Entry = { ms: number; event: string; value: string; };
 type Capture = {
   streams: MediaStream[];
   context?: AudioContext;
@@ -10,12 +10,12 @@ type Capture = {
   start: number;
   startedAt: string;
   events: Entry[];
-  lastUser?: number;
-  monitor?: number;
+  destination?: MediaStreamAudioDestinationNode;
+  coachSource?: MediaStreamAudioSourceNode;
+  coachTrack?: MediaStreamTrack;
 };
 
 function release(c: Capture) {
-  window.clearInterval(c.monitor);
   for (const stream of c.streams) stream.getTracks().forEach((track) => track.stop());
   if (c.context && c.context.state !== "closed") void c.context.close();
 }
@@ -29,25 +29,20 @@ function download(blob: Blob, name: string) {
 }
 
 export function useUatRecorder() {
+  const coachStream = useRef<MediaStream | null>(null);
+  const saving = useRef(false);
   const active = useRef<Capture | null>(null);
   const [phase, setPhase] = useState("idle");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
-  const [result, setResult] = useState<{ capture: Pick<Capture, "startedAt" | "events">; audio: Blob } | null>(
+  const [result, setResult] = useState<{ capture: Pick<Capture, "startedAt" | "events">; audio: Blob; coachCaptured: boolean } | null>(
     null,
   );
   const log = (event: string, value: string) => {
     const c = active.current;
     if (!c || c.recorder?.state !== "recording") return;
     const ms = Math.round(performance.now() - c.start);
-    if (event === "user") c.lastUser = ms;
-    const response = event === "assistant" || (event === "mode" && value === "speaking");
-    c.events.push({
-      ms,
-      event,
-      value,
-      ...(response && c.lastUser !== undefined ? { sinceUserTranscriptMs: ms - c.lastUser } : {}),
-    });
+    c.events.push({ ms, event, value });
   };
   const stop = () => {
     const c = active.current;
@@ -55,10 +50,13 @@ export function useUatRecorder() {
     log("capture", "stop");
     active.current = null;
     if (c.recorder?.state === "recording") {
+      saving.current = true;
       setPhase("saving");
       c.recorder.stop();
-    } else setPhase("idle");
-    release(c);
+    } else {
+      release(c);
+      setPhase("idle");
+    }
   };
   useEffect(
     () => () => {
@@ -68,58 +66,58 @@ export function useUatRecorder() {
     },
     [],
   );
+  const connectCoach = (capture: Capture) => {
+    const stream = coachStream.current;
+    const track = stream?.getAudioTracks().find((item) => item.readyState === "live");
+    if (!stream || !track || !capture.context || !capture.destination || capture.coachTrack === track) return;
+    capture.coachSource?.disconnect();
+    capture.coachSource = capture.context.createMediaStreamSource(new MediaStream([track]));
+    capture.coachSource.connect(capture.destination);
+    capture.coachTrack = track;
+  };
+  const captureCoach = (element: Element | null) => {
+    // Only subscribe to the identified SDK output, never the page or device mix.
+    if (!(element instanceof HTMLAudioElement) || !(element.srcObject instanceof MediaStream)) return;
+    coachStream.current = element.srcObject;
+    if (active.current) connectCoach(active.current);
+  };
+  const detachCoach = () => {
+    coachStream.current = null;
+    const c = active.current;
+    if (c) {
+      c.coachSource?.disconnect();
+      c.coachSource = undefined;
+    }
+  };
   const start = async () => {
-    if (active.current) return;
+    if (active.current || saving.current) return;
     const c: Capture = { streams: [], events: [], start: 0, startedAt: "" };
     active.current = c;
     setError("");
     setPhase("starting");
     try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext !== "function" ||
+          typeof MediaRecorder !== "function") {
+        throw new Error("unsupported");
+      }
       const context = (c.context = new AudioContext());
-      const tab = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: true,
-        preferCurrentTab: true,
-      } as DisplayMediaStreamOptions);
-      c.streams.push(tab);
-      if (active.current !== c) return release(c);
-      if (!tab.getAudioTracks().length || tab.getVideoTracks()[0]?.getSettings().displaySurface !== "browser")
-        throw new Error("tab");
-      tab.getTracks().forEach(
-        (track) =>
-          (track.onended = () => {
-            if (active.current === c) stop();
-          }),
-      );
+      const resume = context.resume();
+      // Attach a rejection handler immediately; permissions can take time.
+      void resume.catch(() => {});
       const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
       c.streams.push(mic);
       if (active.current !== c) return release(c);
-      mic.getAudioTracks()[0].onended = () => {
+      const micTrack = mic.getAudioTracks()[0];
+      if (!micTrack) throw new Error("missing microphone");
+      micTrack.onended = () => {
         if (active.current === c) stop();
       };
-      await context.resume();
+      await resume;
       if (active.current !== c) return release(c);
-      const mixed = context.createMediaStreamDestination();
+      const mixed = (c.destination = context.createMediaStreamDestination());
       c.streams.push(mixed.stream);
-      const meters = [mic, tab].map((stream, index) => {
-        const source = context.createMediaStreamSource(stream);
-        source.connect(mixed);
-        const meter = context.createAnalyser();
-        source.connect(meter);
-        const samples = new Float32Array(meter.fftSize);
-        let loud = false;
-        let lastSound = -Infinity;
-        return () => {
-          meter.getFloatTimeDomainData(samples);
-          const power = samples.reduce((sum, x) => sum + x * x, 0) / samples.length;
-          const now = performance.now();
-          if (power > 0.0001) lastSound = now;
-          const next = now - lastSound < 200;
-          if (next !== loud) log(index ? "tabAudio" : "micAudio", next ? "start" : "quiet");
-          loud = next;
-        };
-      });
-      c.monitor = window.setInterval(() => meters.forEach((read) => read()), 50);
+      context.createMediaStreamSource(mic).connect(mixed);
+      connectCoach(c);
       const recorder = (c.recorder = new MediaRecorder(mixed.stream));
       const parts: Blob[] = [];
       recorder.ondataavailable = (e) => {
@@ -132,9 +130,12 @@ export function useUatRecorder() {
       recorder.onstop = () => {
         release(c);
         if (active.current === c) active.current = null;
-        const audio = new Blob(parts, { type: recorder.mimeType });
-        if (!audio.size) setError("No audio captured. Try again with tab audio enabled.");
-        setResult({ capture: { startedAt: c.startedAt, events: c.events }, audio });
+        saving.current = false;
+        const audio = new Blob(parts, { type: recorder.mimeType || parts[0]?.type });
+        if (!audio.size) setError("No audio was captured. Check microphone permissions and try again.");
+        else if (!c.coachTrack)
+          setError("The coach audio stream wasn’t available. This file may contain microphone audio only. The transcript is still available.");
+        setResult({ capture: { startedAt: c.startedAt, events: c.events }, audio, coachCaptured: Boolean(c.coachTrack) });
         setPhase("idle");
       };
       c.start = performance.now();
@@ -142,13 +143,13 @@ export function useUatRecorder() {
       recorder.start(1000);
       log("capture", "start");
       setPhase("recording");
-    } catch {
+    } catch (reason) {
       release(c);
       if (active.current !== c) return;
       active.current = null;
-      setError(
-        "Recording didn't start. Use desktop Chrome or Edge, share this tab with audio and allow microphone access.",
-      );
+      setError(reason instanceof Error && reason.message === "unsupported"
+        ? "Audio recording isn't available in this browser or on this page."
+        : "Recording didn't start. Allow this site to use your microphone, then try again.");
       setPhase("idle");
     }
   };
@@ -164,15 +165,15 @@ export function useUatRecorder() {
         <summary>{phase === "recording" ? "● Recording UAT audio" : "UAT recording"}</summary>
         <div className="form-grid">
           <p>
-            Record only with consent. Share this tab with audio and use headphones. The recording stays in this
+            Record only with consent. This records your microphone and the coach, not your screen. The recording stays in this
             tab. Coaching sessions still save as usual. Download before leaving.
           </p>
           {phase === "idle" && !result && (
             <Button type="button" onClick={start}>
-              Record tab and microphone
+              Record session audio
             </Button>
           )}
-          {phase === "starting" && <p>Waiting for tab and microphone…</p>}
+          {phase === "starting" && <p>Waiting for microphone…</p>}
           {phase === "recording" && (
             <>
               <Textarea
@@ -203,30 +204,27 @@ export function useUatRecorder() {
                 type="button"
                 disabled={!result.audio.size}
                 onClick={() =>
-                  download(result.audio, name + (result.audio.type.includes("mp4") ? ".m4a" : ".webm"))
+                  download(result.audio, name + (result.audio.type.includes("mp4") ? ".m4a" : result.audio.type.includes("ogg") ? ".ogg" : result.audio.type.includes("wav") ? ".wav" : ".webm"))
                 }
               >
-                Download audio
+                {result.coachCaptured ? "Download audio" : "Download microphone audio only"}
               </Button>
               <Button
                 type="button"
                 onClick={() =>
                   download(
                     new Blob(
-                      [
-                        JSON.stringify(
-                          { startedAt: result.capture.startedAt, events: result.capture.events },
-                          null,
-                          2,
-                        ),
-                      ],
-                      { type: "application/json" },
+                      [result.capture.events
+                        .filter((item) => item.event === "user" || item.event === "assistant" || item.event === "note")
+                        .map((item) => `[${new Date(item.ms).toISOString().slice(11, 19)}] ${item.event === "user" ? "You" : item.event === "assistant" ? "Coach" : "Note"}: ${item.value}`)
+                        .join("\n\n")],
+                      { type: "text/plain;charset=utf-8" },
                     ),
-                    name + ".json",
+                    name + ".txt",
                   )
                 }
               >
-                Download transcript and JSON
+                Download transcript
               </Button>
               <Button
                 type="button"
@@ -243,5 +241,5 @@ export function useUatRecorder() {
         </div>
       </details>
     ) : null;
-  return { log, stop, panel };
+  return { log, stop, panel, captureCoach, detachCoach };
 }

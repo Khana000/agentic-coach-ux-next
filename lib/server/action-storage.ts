@@ -1,7 +1,8 @@
 // MongoDB store for agreed coaching actions. Scoped by the same access identity as sessions.
 
+import { createHash, randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
-import { draftsFromAgreed, type ActionDraft, type ActionStatus, type AgreedAction } from "../action-record";
+import { draftsFromAgreed, type ActionStatus, type AgreedAction } from "../action-record";
 import getMongoClient from "../mongodb";
 
 const COLLECTION = "actions";
@@ -22,6 +23,7 @@ type ActionDocument = {
   scheduleVersion?: number;
   invitedVersion?: number;
   remindedOn?: string;
+  pendingAttempt?: string;
   createdAt: Date | string;
   updatedAt: Date | string;
 };
@@ -52,54 +54,60 @@ export const collectionFor = async () => {
 
 export const listOwnerActions = async (ownerId: string, limit: number) => {
   const collection = await collectionFor();
-  const docs = await collection.find({ ownerId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  const docs = await collection.find({ ownerId, pendingAttempt: { $exists: false } }).sort({ createdAt: -1 }).limit(limit).toArray();
   return docs.map((doc) => toPublicAction(doc));
 };
 
-/** Insert agreed actions for a newly saved session. An existing done action keeps its status. */
+const actionId = (ownerId: string, sessionId: string, key: string) =>
+  new ObjectId(createHash("sha256").update(JSON.stringify([ownerId, sessionId, key])).digest("hex").slice(0, 24));
+
+const alreadyExists = (error: unknown) => !!error && typeof error === "object"
+  && "code" in error && error.code === 11000;
+
+/** Commit only verified rows and never reset schedules or status on retries. */
 export const saveSessionActions = async (ownerId: string, sessionId: string, items: AgreedAction[], now = new Date()) => {
   const drafts = draftsFromAgreed(items);
   if (!drafts.length) return [];
   const collection = await collectionFor();
-  const existing = await collection.find({ ownerId, sessionId }).toArray();
-  const byKey = new Map(existing.map((doc) => [doc.actionKey, doc]));
-  const saved = [];
-  for (const draft of drafts) {
-    const current = byKey.get(draft.actionKey);
-    saved.push(await upsertDraft(collection, ownerId, sessionId, draft, current, now));
+  const scope = { ownerId, sessionId };
+  const attempt = randomUUID();
+  try {
+    for (let retry = 0; retry < 3; retry++) {
+      // Keep any pre-existing ObjectIds (including rows saved by older builds).
+      const existing = await collection.find(scope).toArray();
+      const byKey = new Map(existing.map((doc) => [doc.actionKey, doc]));
+      const ids = [];
+      for (const draft of drafts) {
+        const present = byKey.get(draft.actionKey);
+        const id = present?._id ?? actionId(ownerId, sessionId, draft.actionKey);
+        ids.push(id);
+        if (present) continue;
+        const document: ActionDocument = {
+          ...scope, _id: id, pendingAttempt: attempt, actionKey: draft.actionKey,
+          title: draft.title, status: "open", completedAt: null,
+          dueTime: draft.dueTime ?? null, dueAt: draft.dueAt, createdAt: now, updatedAt: now
+        };
+        try {
+          await collection.insertOne(document);
+        } catch (error) {
+          if (!alreadyExists(error)) throw error;
+        }
+      }
+      const selection = { ...scope, _id: { $in: ids } };
+      // A concurrent successful request adopts matching pending rows. An earlier failed writer
+      // cannot remove an adopted row, and a deletion before adoption is detected by verification.
+      await collection.updateMany(selection, { $unset: { pendingAttempt: "" } });
+      const saved = await collection.find({ ...selection, pendingAttempt: { $exists: false } }).toArray();
+      if (saved.length === ids.length) {
+        const savedById = new Map(saved.map((row) => [String(row._id), row]));
+        return ids.map((id) => toPublicAction(savedById.get(String(id))!));
+      }
+    }
+    throw new Error("Action storage was busy; please try again.");
+  } catch (error) {
+    await collection.deleteMany({ ...scope, pendingAttempt: attempt });
+    throw error;
   }
-  return saved;
-};
-
-const upsertDraft = async (
-  collection: Awaited<ReturnType<typeof collectionFor>>,
-  ownerId: string,
-  sessionId: string,
-  draft: ActionDraft,
-  current: ActionDocument | undefined,
-  now: Date
-) => {
-  if (current) {
-    await collection.updateOne(
-      { _id: current._id, ownerId },
-      { $set: { title: draft.title, dueAt: draft.dueAt, updatedAt: now } }
-    );
-    return toPublicAction({ ...current, title: draft.title, dueAt: draft.dueAt, updatedAt: now });
-  }
-  const document: Omit<ActionDocument, "_id"> = {
-    ownerId,
-    sessionId,
-    actionKey: draft.actionKey,
-    title: draft.title,
-    status: "open",
-    completedAt: null,
-    dueTime: draft.dueTime ?? null,
-    dueAt: draft.dueAt,
-    createdAt: now,
-    updatedAt: now
-  };
-  const inserted = await collection.insertOne(document as ActionDocument);
-  return toPublicAction({ ...document, _id: inserted.insertedId });
 };
 
 const readUpdated = (result: unknown): ActionDocument | null => {

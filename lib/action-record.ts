@@ -19,6 +19,8 @@ export type TrackedAction = {
   dueAt: string | null;
   dueTime?: string | null;
   reminderEmail?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 };
 
 export type AgreedAction = {
@@ -119,6 +121,8 @@ export const parseTrackedAction = (value: unknown): TrackedAction | null => {
     title,
     status,
     completedAt,
+    createdAt: typeof value.createdAt === "string" ? value.createdAt : null,
+    updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : null,
     dueTime: validClock(value.dueTime) ? value.dueTime : null,
     reminderEmail: typeof value.reminderEmail === "string" ? value.reminderEmail : null,
     dueAt: isIsoDate(value.dueAt) ? value.dueAt : null
@@ -310,13 +314,18 @@ export const reminderMatchesAction = (
 /** Local reminders already marked done, matched to an open saved action. */
 export const reminderCompletionsToApply = (
   reminders: Array<{ action: string; dueAt?: string | null; completedAt?: string | null }>,
-  actions: Array<{ id: string; title: string; status: string; dueAt: string | null }>
+  actions: Array<{ id: string; title: string; status: string; dueAt: string | null; createdAt?: string | null; updatedAt?: string | null }>
 ) => {
   const applied: Array<{ actionId: string; completedAt: string }> = [];
   for (const reminder of reminders) {
     const completedAt = typeof reminder.completedAt === "string" ? reminder.completedAt.trim() : "";
     if (!completedAt) continue;
-    const match = actions.find((action) => action.status === "open" && reminderMatchesAction(reminder, action));
+    const match = actions.find((action) => {
+      if (action.status !== "open" || !reminderMatchesAction(reminder, action)) return false;
+      const updated = Date.parse(action.updatedAt ?? "");
+      const created = Date.parse(action.createdAt ?? "");
+      return !(updated > created && updated > Date.parse(completedAt));
+    });
     if (!match || applied.some((item) => item.actionId === match.id)) continue;
     applied.push({ actionId: match.id, completedAt });
   }

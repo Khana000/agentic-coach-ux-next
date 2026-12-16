@@ -1,3 +1,5 @@
+import { resolveDueDate } from "./action-plan";
+
 // A reply can accept only the proposal immediately preceding it.
 export function acceptsPlan(reply: string) {
   const answer = reply
@@ -41,4 +43,41 @@ export function spokenProposal(text: string) {
     .match(/(?:^|[.!]\s+)(?:will you|can you commit to|would you be willing to|do you agree to)\s+([^?!.]+)\?$/i);
   if (!match || /\b(or|instead|end the session)\b/i.test(match[1])) return [];
   return statedCommitments([{ role: "user", content: "I will " + match[1] }]);
+}
+
+/** A user-issued instruction, not a question about how transfer works. */
+export function requestsActionTransfer(text: string) {
+  return !/\b(?:don't|do not|not yet|should i|how (?:do|can)|if i|what happens)\b/i.test(text)
+    && /\b(?:save|transfer|add|put|send|move)\b[^.!?]{0,100}\baction hub\b/i.test(text);
+}
+
+const voiceDateText = (text: string) => text.replace(
+  /\b(January|February|March|April|May|June|July|August|September|October|November|December) the (?=\d|[a-z])/gi,
+  "$1 "
+);
+
+/** Pair explicitly numbered commitments with dates only when every clause resolves. */
+export function transferDueDates(text: string, count: number, today: string) {
+  const ordinal = /\b(first|second|third|fourth|fifth|sixth|last)(?:\s+one)?\s+(?:(?:one|is|would be|will be|by|on)\s+)?/gi;
+  const markers = Array.from(text.matchAll(ordinal));
+  const result = Array<string | null>(count).fill(null);
+  for (let i = 0; i < markers.length; i++) {
+    const marker = markers[i];
+    const index = marker[1].toLowerCase() === "last" ? count - 1
+      : ["first","second","third","fourth","fifth","sixth"].indexOf(marker[1].toLowerCase());
+    if (index < 0 || index >= count) continue;
+    result[index] = resolveDueDate(voiceDateText(text.slice(marker.index! + marker[0].length, markers[i + 1]?.index)), today);
+  }
+  if (count === 1 && !result[0]) result[0] = resolveDueDate(voiceDateText(text), today);
+  return result;
+}
+
+/** A voice coach may recap a plan by asking for a date for each step, without bullets. */
+export function dateRequestActions(text: string): string[] {
+  const matches = Array.from(text.matchAll(/\b(?:a date|a deadline) for\s+([^,.!?;]{3,120})(?=[,.!?;]|$)/gi));
+  if (matches.length < 2 || matches.length > 6) return [];
+  const parts = matches.map((m) => m[1].trim().replace(/^(?:the|your)\s+/i, ""));
+  if (parts.some((p) => !p || /\b(?:and|or)\b/i.test(p))) return [];
+  const cleaned = parts.map((p) => p[0].toUpperCase() + p.slice(1));
+  return new Set(cleaned.map((p) => p.toLowerCase())).size === cleaned.length ? cleaned : [];
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { acceptsPlan as isPlanApprovedMessage, spokenProposal, statedCommitments } from "../lib/agreement";
+import { acceptsPlan as isPlanApprovedMessage, dateRequestActions, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
@@ -153,7 +153,7 @@ const VOICE_LAST_ATTEMPT_STORAGE_KEY = "agenticCoach.voice.lastAttempt.v1";
 const ENABLE_WEBSOCKET_VOICE_FALLBACK =
   process.env.NEXT_PUBLIC_VOICE_ENABLE_WEBSOCKET_FALLBACK !== "false";
 const VOICE_CONTEXT_GUARDRAIL =
-  "Never verbalize internal automation/tool details. Do not speak words like calling tool, payload, connector, debug, or internal steps. Speak only natural coaching responses.";
+  "Never verbalize internal automation/tool details. Do not speak words like calling tool, payload, connector, debug, or internal steps. Speak only natural coaching responses. The app handles explicit requests to transfer agreed goals to Action Hub. Tell the coachee to watch for the Action Hub confirmation; never claim you saved it or say they need an external tracker.";
 const TEST_TRIAL_STATUS: TrialStatus = {
   sessionsLimit: 999,
   sessionsUsed: 0,
@@ -865,6 +865,7 @@ export default function HomePage() {
     Record<string, CalendarAgreement>
   >({});
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const remindersRef = useRef<ReminderItem[]>([]);
   const [trackedActions, setTrackedActionsState] = useState<TrackedAction[]>([]);
   const [actionsError, setActionsError] = useState("");
   const [actionsNotice, setActionsNotice] = useState("");
@@ -876,6 +877,7 @@ export default function HomePage() {
     setTrackedActionsState(next);
   };
   const commitReminders = (next: ReminderItem[]) => {
+    remindersRef.current = next;
     setReminders(next);
     if (typeof window === "undefined") return;
     try {
@@ -1086,13 +1088,102 @@ export default function HomePage() {
       ? process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_FEMALE?.trim()
       : process.env.NEXT_PUBLIC_ELEVENLABS_VOICE_ID_MALE?.trim()) || undefined;
 
+  const actionTransferRef = useRef<{ epoch: number; id: string; pending?: Promise<void> } | null>(null);
+
+  const transferVoiceActions = (request: string) => {
+    const current = sessionEpochRef.current;
+    let transfer = actionTransferRef.current;
+    if (transfer?.epoch === current && transfer.pending) return;
+    const draft = planDraftRef.current;
+    const hub = actionHubItemsRef.current;
+    const pending = pendingPlanItemsRef.current;
+    const pastAssistantPlan = [...chatMessagesRef.current].reverse()
+      .filter((message) => message.role === "assistant" && !isSafetyReplyMessage(message)).slice(0, 3)
+      .map(({ content }) => normalizeActionItems([
+        ...extractActionItemsFromText(content),
+        ...extractActionItemsFromPlanNarrative(content),
+        ...extractPlanItemsFromToolRaw(content).map(({ action }) => action)
+      ]))
+      .find((items) => items.length > 1);
+    const lastCoachTurn = [...chatMessagesRef.current].reverse()
+      .find((message) => message.role === "assistant" && !isSafetyReplyMessage(message));
+    const spokenRecap = dateRequestActions(lastCoachTurn?.content ?? "");
+    const datesFromRequest = transferDueDates(request, spokenRecap.length, londonToday());
+    const datedSpokenRecap = spokenRecap.length > 0 && datesFromRequest.every(Boolean) ? spokenRecap : null;
+    const actions = normalizeActionItems(draft?.length ? draft.map(({ activity }) => activity)
+      : hub.length ? hub
+      : pending.length ? pending
+      : datedSpokenRecap ?? pastAssistantPlan ?? statedCommitments(chatMessagesRef.current)).slice(0, 6);
+    if (!actions.length) {
+      setActionsNotice("I didn't find a clear plan to transfer. Review or create an action plan, then try again.");
+      return;
+    }
+
+    const today = londonToday();
+    const explicit = transferDueDates(request, actions.length, today);
+    const dates: Record<string, string> = { ...actionDueDatesRef.current };
+    const plan = actions.map((activity, index) => {
+      const existing = draft?.find((item) => item.activity.trim() === activity);
+      const dueDate = explicit[index] ?? existing?.dueDate ?? dates[activity] ?? resolveDueDate(activity, today);
+      if (dueDate) dates[activity] = dueDate;
+      return { ...existing, activity, dueDate };
+    });
+    if (!transfer || transfer.epoch !== current) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      transfer = { epoch: current, id };
+      actionTransferRef.current = transfer;
+    }
+    const activeTransfer = transfer;
+    setActionsNotice("Transferring your agreed actions…");
+    // Store only known actions immediately; the full session is saved when coaching ends.
+    activeTransfer.pending = (async () => {
+      try {
+        const response = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            clientSessionId: activeTransfer.id, transferActionsOnly: true,
+            messages: chatMessagesRef.current,
+            plan: normalisePlanItems(plan, today, { restore: true }),
+            planConfirmed: true, actionHubItems: actions, actionDueDates: dates
+          })
+        });
+        const data = await response.json();
+        const saved = Array.isArray(data.actions) ? data.actions.map(parseTrackedAction).filter((item: TrackedAction | null) => item !== null) as TrackedAction[] : [];
+        if (!response.ok || saved.length !== actions.length) throw new Error("Action transfer incomplete");
+        if (sessionEpochRef.current !== current) return;
+        finalizeActionPlan(actions, `structured:${buildActionPlanSignature(actions)}`);
+        setActionDueDates(dates);
+        actionDueDatesRef.current = dates;
+        setPlanDraft(normalisePlanItems(plan, today, { restore: true }));
+        setPlanConfirmed(true);
+        const summary = saved.map(({ title, dueAt }) => dueAt ? `${title} (due ${formatDueDate(dueAt)})` : title).join("; ");
+        setActionsNotice(`Saved to Action Hub: ${summary}.`);
+        void loadTrackedActions();
+      } catch {
+        if (sessionEpochRef.current === current) {
+          setActionsNotice("Couldn't verify that your actions saved. Try the transfer again, or confirm the plan before ending.");
+        }
+      } finally {
+        activeTransfer.pending = undefined;
+      }
+    })();
+  };
+
   const elevenConversation = useConversation({
+    onDebug: (event) => {
+      if (event && typeof event === "object" && "type" in event && event.type === "audio_element_ready") {
+        // The pinned SDK appends the WebRTC agent element just before this event.
+        recorder.captureCoach(document.body.lastElementChild);
+      }
+    },
     onConnect: () => {
       setVoiceChannelStatus("connected");
       setErrorMessage("");
       setStatusMessage("Voice channel connected. Speak naturally.");
     },
     onDisconnect: () => {
+      recorder.detachCoach();
       setVoiceChannelStatus("disconnected");
       setIsVoiceAgentSpeaking(false);
       if (sessionActiveRef.current && coachingStartModeRef.current === "voice") {
@@ -1160,6 +1251,13 @@ export default function HomePage() {
         if (toolEnvelope.toolCalls.length > 0) {
           void handleAssistantToolCalls(toolEnvelope.toolCalls, assistantText || rawMessage);
         }
+        return;
+      }
+
+      if (sessionActiveRef.current && requestsActionTransfer(rawMessage)) {
+        awaitingEndSessionApprovalRef.current = false;
+        appendLiveMessage("user", rawMessage);
+        transferVoiceActions(rawMessage);
         return;
       }
 
@@ -1316,8 +1414,10 @@ export default function HomePage() {
         })
         .filter((item): item is ReminderItem => Boolean(item));
 
+      remindersRef.current = normalized;
       setReminders(normalized);
     } catch {
+      remindersRef.current = [];
       setReminders([]);
     }
   }, []);
@@ -1906,10 +2006,25 @@ export default function HomePage() {
         try {
           setStatusMessage(`Connecting voice (${attempt.label})...`);
           await stopVoiceSession({ preserveBooting: true });
+          // The pinned SDK's WebSocket Output.create appends one hidden audio
+          // element backed by its post-worklet/post-gain MediaStreamDestination.
+          // Capture its actual output, including interruption behavior, not PCM packets.
+          const beforeOutput = attempt.options.connectionType === "websocket"
+            ? new Set(document.body.querySelectorAll("audio"))
+            : null;
           await elevenConversation.startSession({
             ...attempt.options,
             dynamicVariables: { previous_actions: previousActions }
           } as any);
+          if (beforeOutput) {
+            const output = Array.from(document.body.querySelectorAll("audio")).filter((element) =>
+              !beforeOutput.has(element) && element.parentElement === document.body &&
+              element.style.display === "none" && element.autoplay &&
+              element.getAttribute("src") === "" && element.srcObject instanceof MediaStream
+            );
+            // Ambiguity is safer than accidentally recording unrelated audio.
+            if (output.length === 1) recorder.captureCoach(output[0]);
+          }
           await waitForVoiceConnected(VOICE_CONNECT_TIMEOUT_MS);
           if (typeof window !== "undefined") {
             window.localStorage.setItem(VOICE_LAST_ATTEMPT_STORAGE_KEY, attempt.label);
@@ -2185,7 +2300,10 @@ export default function HomePage() {
     }
   }, []);
 
-  const persistEndedSession = () => {
+  const persistEndedSession = async () => {
+    const transfer = actionTransferRef.current?.epoch === sessionEpochRef.current ? actionTransferRef.current : null;
+    if (transfer?.pending) await transfer.pending;
+    if (transfer && sessionEpochRef.current !== transfer.epoch) return null;
     const messages = chatMessagesRef.current.map((message) => ({ ...message }));
     const epoch = sessionEpochRef.current;
     const plan = planDraftRef.current;
@@ -2224,7 +2342,7 @@ export default function HomePage() {
         const response = await fetch("/api/sessions", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body)
+          body: JSON.stringify(transfer ? { ...body, clientSessionId: transfer.id } : body)
         });
         const data = (await response.json().catch(() => ({}))) as {
           id?: string;
@@ -2535,10 +2653,10 @@ export default function HomePage() {
     deliveryName.trim() || authenticatedBetaUsername || resolveAllowedBetaUsername(username) || "Coachee";
 
   const upsertReminder = (actionText: string, dueAtIso: string, toEmail: string) => {
-    const existing = reminders.find((item) => item.action === actionText);
+    const existing = remindersRef.current.find((item) => item.action === actionText);
     if (existing) {
       commitReminders(
-        reminders.map((item) =>
+        remindersRef.current.map((item) =>
           item.id === existing.id
             ? {
                 ...item,
@@ -2562,7 +2680,7 @@ export default function HomePage() {
         completedAt: null,
         browserNotifiedAt: null
       },
-      ...reminders
+      ...remindersRef.current
     ]);
   };
 

@@ -1,6 +1,8 @@
 // Run with: npm run test:boundary
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { dateRequestActions, requestsActionTransfer, transferDueDates } from "../lib/agreement.ts";
+import { reminderCompletionsToApply } from "../lib/action-record.ts";
 import { ObjectId } from "mongodb";
 import { __setMongoClientForTests } from "../lib/mongodb.ts";
 import { GET as listSessions, POST as createSession } from "../app/api/sessions/route.ts";
@@ -14,23 +16,30 @@ if (process.env.NODE_ENV === "production") {
 
 const secretUri = "mongodb+srv://coach:super-secret-password@cluster.example.net/coaching";
 
-const createFakeMongo = ({ failActions = false } = {}) => {
+const createFakeMongo = ({ failActions = false, failActionNumber = 0, beforeActionInsert } = {}) => {
+  let actionInsertions = 0;
   const buckets = new Map();
   const make = (name) => {
     const docs = [];
     const matches = (doc, query) => {
       if (!query) return true;
       if (query.ownerId && doc.ownerId !== query.ownerId) return false;
+      if (typeof query.pendingAttempt === "string" && doc.pendingAttempt !== query.pendingAttempt) return false;
+      if (query.pendingAttempt?.$exists === false && doc.pendingAttempt !== undefined) return false;
       if (query.sessionId && doc.sessionId !== query.sessionId) return false;
-      if (query._id && String(doc._id) !== String(query._id)) return false;
+      if (query._id?.$in && !query._id.$in.some((id) => String(id) === String(doc._id))) return false;
+      if (query._id && !query._id.$in && String(doc._id) !== String(query._id)) return false;
       return true;
     };
     return {
       async insertOne(doc) {
-        if (failActions && name === "actions") {
-          throw new Error(`connect ECONNREFUSED ${secretUri}`);
+        if (name === "actions") {
+          const seq = ++actionInsertions;
+          await beforeActionInsert?.(seq);
+          if (seq === failActionNumber || failActions) throw new Error(`connect ECONNREFUSED ${secretUri}`);
         }
         const _id = doc._id ?? new ObjectId();
+        if (docs.some((row) => String(row._id) === String(_id))) throw Object.assign(new Error("duplicate"), {code:11000});
         docs.push({ ...doc, _id });
         return { insertedId: _id };
       },
@@ -57,8 +66,17 @@ const createFakeMongo = ({ failActions = false } = {}) => {
         const found = docs.find((doc) => matches(doc, query));
         return found ? { ...found } : null;
       },
-      async updateOne(query, update) {
+      async updateMany(query, update) {
+        const rows = docs.filter((doc) => matches(doc, query));
+        for (const row of rows) for (const key of Object.keys(update.$unset ?? {})) delete row[key];
+        return { matchedCount: rows.length };
+      },
+      async updateOne(query, update, options) {
         const doc = docs.find((item) => matches(item, query));
+        if (!doc && options?.upsert) {
+          docs.push({ ...query, ...update.$setOnInsert, ...update.$set });
+          return { upsertedId: query._id };
+        }
         if (!doc) return { matchedCount: 0 };
         Object.assign(doc, update.$set ?? {});
         return { matchedCount: 1 };
@@ -68,6 +86,11 @@ const createFakeMongo = ({ failActions = false } = {}) => {
         if (!doc) return null;
         Object.assign(doc, update.$set ?? {});
         return { ...doc };
+      },
+      async deleteMany(query) {
+        const matchesNow = docs.filter((doc) => matches(doc, query));
+        for (const doc of matchesNow) docs.splice(docs.indexOf(doc), 1);
+        return { deletedCount: matchesNow.length };
       },
       async deleteOne(query) {
         const index = docs.findIndex((doc) => matches(doc, query));
@@ -281,4 +304,116 @@ test("a failed action save rolls the session back", async () => {
   } finally {
     __setMongoClientForTests(null);
   }
+});
+
+test("voice transfer accepts user intent, keeps the three January dates, and excludes hypothetical requests", () => {
+  const voice = "For the first one, January the 10th, the second one is January the 20th, and then the last step is January the 30th. Could you put this into the Action Hub?";
+  assert.equal(requestsActionTransfer(voice), true);
+  const coach = "Could you commit to a date for the outline, a date for the trusted colleague run-through, and a date for your first recording? Then we can finalise the plan.";
+  assert.deepEqual(dateRequestActions(coach), ["Outline", "Trusted colleague run-through", "First recording"]);
+  assert.equal(requestsActionTransfer("How can I transfer these goals to the Action Hub?"), false);
+  assert.deepEqual(transferDueDates(voice, 3, "2026-12-16"),
+    ["2027-01-10", "2027-01-20", "2027-01-30"]);
+});
+
+test("transfer returns saved rows before ending, and ending or retrying never duplicates them", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  const clientSessionId = new ObjectId().toString();
+  const endpoint = "http://localhost/api/sessions";
+  const save = async (extra) => createSession(request(endpoint, {
+    method: "POST", json: saveBody({ clientSessionId, ...extra })
+  }));
+  try {
+    const transferred = await save({ transferActionsOnly: true });
+    assert.equal(transferred.status, 200);
+    const sent = await transferred.json();
+    assert.equal(sent.actions.length, 2);
+    assert.equal(sent.actions[0].sessionId, clientSessionId);
+    assert.equal(sent.actions[0].dueAt, "2026-12-16");
+    assert.equal((await (await listSessions(request(endpoint))).json()).sessions.length, 0);
+    assert.equal((await save({ transferActionsOnly: true })).status, 200);
+    assert.equal((await save({})).status, 200);
+    assert.equal((await save({})).status, 200);
+    const actions = (await (await listActions(request("http://localhost/api/actions"))).json()).actions;
+    assert.equal(actions.length, 2);
+    assert.equal(actions[0].id, sent.actions[0].id);
+    const other = (await (await listActions(request("http://localhost/api/actions", { ip: "203.0.113.99" }))).json()).actions;
+    assert.equal(other.length, 0);
+    assert.equal((await (await listSessions(request(endpoint))).json()).sessions.length, 1);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
+
+test("failure inserting the second action removes the first newly inserted action", async () => {
+  __setMongoClientForTests(createFakeMongo({ failActionNumber: 2 }));
+  try {
+    const failed = await createSession(request("http://localhost/api/sessions", { method: "POST",json: saveBody() }));
+    assert.equal(failed.status, 503);
+    assert.equal((await (await listActions(request("http://localhost/api/actions"))).json()).actions.length, 0);
+  } finally { __setMongoClientForTests(null); }
+});
+
+test("an old local completion does not override a newer Action Hub reopen", () => {
+  const reminders = [{ action: "Prepare one outline", completedAt: "2026-12-14T14:00:00Z" }];
+  const opened = [{ id: "a1", title: "Prepare one outline", status: "open", dueAt: null,
+    createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-15T14:00:00Z" }];
+  assert.deepEqual(reminderCompletionsToApply(reminders, opened), []);
+});
+
+test("overlapping successful transfer adopts a shared row before the first writer fails", async () => {
+  let firstPaused;
+  let releaseFirst;
+  const waiting = new Promise((resolve) => { firstPaused = resolve; });
+  const release = new Promise((resolve) => { releaseFirst = resolve; });
+  __setMongoClientForTests(createFakeMongo({
+    failActionNumber: 2, beforeActionInsert: async (seq) => {
+      if (seq === 2) { firstPaused(); await release; }
+    }
+  }));
+  const id = new ObjectId().toString();
+  const url = "http://localhost/api/sessions";
+  const save = () => createSession(request(url, { method: "POST",
+    json: saveBody({ clientSessionId: id, transferActionsOnly: true }) }));
+  try {
+    const first = save();
+    await waiting;
+    const second = await save();
+    assert.equal(second.status, 200);
+    const authoritative = (await second.json()).actions;
+    releaseFirst();
+    assert.equal((await first).status, 503);
+    const actions = (await (await listActions(request("http://localhost/api/actions"))).json()).actions;
+    assert.equal(actions.length, 2);
+    assert.deepEqual(new Set(actions.map(({id}) => id)), new Set(authoritative.map(({id}) => id)));
+  } finally { releaseFirst(); __setMongoClientForTests(null); }
+});
+
+test("concurrent successful transfers racing the same insert return the same action IDs", async () => {
+  let paused;
+  let releaseFirst;
+  const waiting = new Promise((resolve) => { paused = resolve; });
+  const release = new Promise((resolve) => { releaseFirst = resolve; });
+  __setMongoClientForTests(createFakeMongo({
+    beforeActionInsert: async (seq) => {
+      if (seq === 1) { paused(); await release; }
+    }
+  }));
+  const clientSessionId = new ObjectId().toString();
+  const save = () => createSession(request("http://localhost/api/sessions", {
+    method: "POST", json: saveBody({clientSessionId, transferActionsOnly: true})
+  }));
+  try {
+    const first = save();
+    await waiting;
+    const second = await save();
+    assert.equal(second.status, 200);
+    const expected = (await second.json()).actions.map(({id}) => id);
+    releaseFirst();
+    const original = await first;
+    assert.equal(original.status, 200);
+    assert.deepEqual((await original.json()).actions.map(({id}) => id), expected);
+    const listed = (await (await listActions(request("http://localhost/api/actions"))).json()).actions;
+    assert.equal(listed.length, 2);
+  } finally { releaseFirst(); __setMongoClientForTests(null); }
 });
