@@ -8,6 +8,10 @@ export function acceptsPlan(reply: string) {
     .replace(/’/g, "'")
     .replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, "")
     .replace(/[.!]+$/, "");
+  // Natural assent may be followed by a separate courtesy sentence. Keep the
+  // entire answer anchored so conditional approval or requested changes cannot pass.
+  const assent = answer.replace(/[.!]?\s+(?:thank you|thanks)$/, "").replace(/[.!]+$/, "");
+  if (/^(?:(?:yes|yeah|yep|okay|ok|sure)[, ]+)?(?:that|this|it) (?:would be|sounds|is) (?:really |very )?(?:good|great|helpful|fine|perfect)$/.test(assent)) return true;
   return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) fine with (?:it|that|this|the plan)|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
     answer,
   );
@@ -97,7 +101,10 @@ const resolvedSpokenDate = (timing: string, today: string, previous: string | nu
     return date.toISOString().slice(0,10);
   }
   if (/\b(?:following|after (?:that|the first)|a few|sometime|if|unless)\b/i.test(timing)) return null;
-  return resolveDueDate(timing.replace(/end of the next month/i, "end of next month")
+  const dateWords: Record<string, string> = { first: "1", second: "2", third: "3" };
+  const normalizedTiming = timing.replace(/\b(January|February|March|April|May|June|July|August|September|October|November|December) (?:the )?(first|second|third)\b/gi,
+    (_, month: string, day: string) => `${month} ${dateWords[day.toLowerCase()]}`);
+  return resolveDueDate(normalizedTiming.replace(/end of the next month/i, "end of next month")
     .replace(/\b(\w+\s+(?:days?|weeks?|months?))\s+from now\b/i, "in $1"), today);
 };
 
@@ -123,7 +130,7 @@ export function numberedVoicePlan(text: string, today: string): PlanItem[] {
     const timing = clause.match(/\b(?:deadline|due date)\s+(?:of\s+|is\s+)?([^,.!?;]+)/i)?.[1]
       ?? clause.match(/\b(?:due\s+)?(?:by|on)\s+([^,.!?;]+)/i)?.[1];
     const dueDate = resolvedSpokenDate(timing ?? activity, today, items[items.length-1]?.dueDate ?? null);
-    items.push({activity, dueDate});
+    items.push({activity: dueDate ? activity : clause, dueDate});
   }
   return normalisePlanItems(items, today, { restore: true });
 }

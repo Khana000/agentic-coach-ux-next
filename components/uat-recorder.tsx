@@ -1,3 +1,4 @@
+import { transcriptDocument } from "../lib/transcript-document";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
@@ -38,6 +39,13 @@ export function useUatRecorder() {
   const [result, setResult] = useState<{ capture: Pick<Capture, "startedAt" | "events">; audio: Blob; coachCaptured: boolean } | null>(
     null,
   );
+  const [playbackUrl, setPlaybackUrl] = useState("");
+  useEffect(() => {
+    if (!result?.audio.size) { setPlaybackUrl(""); return; }
+    const url = URL.createObjectURL(result.audio);
+    setPlaybackUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [result]);
   const log = (event: string, value: string) => {
     const c = active.current;
     if (!c || c.recorder?.state !== "recording") return;
@@ -200,6 +208,13 @@ export function useUatRecorder() {
           {error && <p role="alert">{error}</p>}
           {result && (
             <>
+              {playbackUrl && <audio controls src={playbackUrl} aria-label="Play UAT recording"
+                onError={() => setError("This browser could not play the recording. Download the original audio and transcript; the file may need a player that supports WebM/Opus.")} />}
+              <Button type="button" onClick={() => download(
+                new Blob([transcriptDocument(result.capture.events
+                  .filter(item => ["user", "assistant", "note"].includes(item.event))
+                  .map(item => `[${new Date(item.ms).toISOString().slice(11, 19)}] ${item.event === "user" ? "You" : item.event === "assistant" ? "Coach" : "Note"}: ${item.value}`)) as BlobPart],
+                  { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), name + ".docx")}>Download Word transcript</Button>
               <Button
                 type="button"
                 disabled={!result.audio.size}
@@ -224,7 +239,7 @@ export function useUatRecorder() {
                   )
                 }
               >
-                Download transcript
+                Download text transcript (.txt)
               </Button>
               <Button
                 type="button"

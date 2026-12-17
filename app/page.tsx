@@ -3882,7 +3882,7 @@ export default function HomePage() {
                         {actionHubItems.map((item, index) => (
                           <div key={item} className="action-hub-item">
                             <div>
-                              <p className="action-hub-text">{item}</p>
+                              <p className="action-hub-text">{index + 1}. {item}</p>
                               <div className="field" style={{ marginTop: "0.5rem" }}>
                                 <Label htmlFor={`action-date-${index}`}>Due date</Label>
                                 <Input

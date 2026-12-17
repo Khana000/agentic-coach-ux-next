@@ -1,3 +1,4 @@
+import { acceptedVoicePlan } from "./agreement";
 // Shared by the browser and /api/sessions. Builds the record saved at the end of a
 // coaching session: transcript, a short summary, and the action plan. No secrets.
 
@@ -174,6 +175,12 @@ export const prepareSessionSave = (
 
   const resolvedToday = isIsoDate(today) ? today : londonToday();
   let plan = Array.isArray(body.plan) ? normalisePlanItems(body.plan, resolvedToday, { restore: true }) : [];
+  // Replay explicit spoken agreement if the voice callback did not populate a plan.
+  // Retain safety turns as boundaries; they must never become coaching actions.
+  const recovered = !plan.length && !hubItems.length ? acceptedVoicePlan(
+    messages.map(message => message.safety ? { role: "assistant", content: "" } : message), resolvedToday
+  ) : [];
+  if (recovered.length) plan = recovered;
   if (!plan.length && hubItems.length) {
     const dated = hubItems.filter((item) => dates[item]);
     const undated = hubItems.filter((item) => !dates[item]);
@@ -210,7 +217,7 @@ export const prepareSessionSave = (
     ...(context ? { context } : {}),
     ...(style ? { style } : {}),
     ...(coachGender ? { coachGender } : {}),
-    ...(plan.length ? { plan, ...(body.planConfirmed === true ? { planConfirmed: true } : {}) } : {}),
+    ...(plan.length ? { plan, ...((body.planConfirmed === true || recovered.length > 0) ? { planConfirmed: true } : {}) } : {}),
     ...(hubItems.length ? { actionHubItems: hubItems } : {}),
     ...(Object.keys(dates).length ? { actionDueDates: dates } : {})
   };
