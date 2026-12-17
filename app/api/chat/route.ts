@@ -1027,6 +1027,13 @@ const buildStructuredPlan = async (options: {
   today: string;
 }): Promise<{ items: PlanItem[]; today: string; source: "model-json" | "plan-text" } | null> => {
   const { openaiKey, model, planText, messages, today } = options;
+  // The displayed plan is authoritative. Re-extracting the whole response with
+  // an LLM can turn the separate First Step guidance into an extra commitment.
+  const displayedActions = extractPlanItemsFromPlanText(planText, today);
+  if (displayedActions.length) {
+    return { items: applyCoacheeDates(displayedActions, messages, today), today, source: "plan-text" };
+  }
+
   const coachingTurns = messages
     .filter((message) =>
       message.role === "assistant" ? !looksLikeSafetyReply(message.content) : detectBoundary(message.content) === null
