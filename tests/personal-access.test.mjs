@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isValidAccessCode, isAccessConfigured } from '../lib/server/access.ts';
+test('personal code works independently without changing tester codes',()=>{
+ process.env.ACCESS_GATE_DISABLED='false';
+ process.env.ACCESS_COOKIE_SECRET='synthetic-cookie-secret-with-at-least-32-characters';
+ process.env.BETA_ACCESS_CODES='tester-synthetic,customer-synthetic';
+ process.env.PERSONAL_ACCESS_CODE='Owner-synthetic.';
+ assert.equal(isAccessConfigured(),true);
+ for(const code of ['Owner-synthetic.','tester-synthetic','customer-synthetic']) assert.equal(isValidAccessCode(code),true);
+ for(const code of ['Owner-synthetic','owner-synthetic.','', 'wrong']) assert.equal(isValidAccessCode(code),false);
+ delete process.env.PERSONAL_ACCESS_CODE;
+ assert.equal(isValidAccessCode('Owner-synthetic.'),false);
+ assert.equal(isValidAccessCode('tester-synthetic'),true);
+ process.env.PERSONAL_ACCESS_CODE='Owner-synthetic.';
+ delete process.env.BETA_ACCESS_CODES;
+ assert.equal(isAccessConfigured(),true);
+ assert.equal(isValidAccessCode('Owner-synthetic.'),true);
+ assert.equal(isValidAccessCode('tester-synthetic'),false);
+});

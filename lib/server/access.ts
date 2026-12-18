@@ -31,6 +31,9 @@ const getCodes = () =>
     .map((code) => code.trim())
     .filter(Boolean);
 
+// Personal access is configured independently of tester/customer code lists.
+const getPersonalCode = () => process.env.PERSONAL_ACCESS_CODE?.trim() ?? "";
+
 const getSecret = () => process.env.ACCESS_COOKIE_SECRET?.trim() ?? "";
 
 const getTtlSeconds = () => {
@@ -42,10 +45,10 @@ export const isAccessConfigured = () => {
   if (isGateDisabled()) {
     return true;
   }
-  const configured = getCodes().length > 0 && getSecret().length >= 32;
+  const configured = (getCodes().length > 0 || Boolean(getPersonalCode())) && getSecret().length >= 32;
   if (!configured) {
     console.error(
-      "[access] Not configured: set BETA_ACCESS_CODES and ACCESS_COOKIE_SECRET (at least 32 characters)."
+      "[access] Not configured: set BETA_ACCESS_CODES or PERSONAL_ACCESS_CODE, and ACCESS_COOKIE_SECRET (at least 32 characters)."
     );
   }
   return configured;
@@ -66,7 +69,8 @@ export const isValidAccessCode = (candidate: string) => {
   if (!value) {
     return false;
   }
-  return getCodes().some((code) => safeEqual(code, value));
+  const personalCode = getPersonalCode();
+  return (Boolean(personalCode) && safeEqual(personalCode, value)) || getCodes().some((code) => safeEqual(code, value));
 };
 
 export const createAccessToken = () => {
