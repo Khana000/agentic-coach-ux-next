@@ -7,6 +7,12 @@ import { BOUNDARY_SYSTEM_RULES, detectBoundary, getBoundaryReply } from "../../.
 import { errorPayload, parseChatMessages, readJsonBody, successOf } from "../../../lib/server/request-validation";
 import { looksLikeSafetyReply } from "../../../lib/safety-reply";
 import {
+  acceptsActionTransferReply,
+  ACTION_HUB_TRANSFER_QUESTION,
+  asksToTransferActions,
+  refusesActionTransfer
+} from "../../../lib/agreement";
+import {
   addDays,
   applyCoacheeDates,
   extractPlanItemsFromPlanText,
@@ -35,8 +41,17 @@ type ChatRequest = {
 const PLAN_OPT_IN_QUESTION = "Would you like me to create a coaching plan for you?";
 const MANAGER_MEETING_QUESTION =
   "Would you like to set up a meeting with your manager to align on what support they can provide?";
-const PLAN_FEASIBILITY_QUESTION =
-  "Does this action plan work for you? Check the dates, and if you're happy I'll move it to the Action Hub, where you can edit them and add each action to your calendar.";
+const PLAN_FEASIBILITY_QUESTION = ACTION_HUB_TRANSFER_QUESTION;
+
+const stripPrematureActionHubClaims = (text: string) =>
+  text
+    .replace(
+      /(?:^|(?<=[.!?])\s+|\n)(?!(?:do you want|would you like|shall i)\b)[^.!?\n]*\b(?:already in the action hub|(?:it is|it's|they are|they're) in the action hub|moved\b[^.!?\n]{0,40}\baction hub|added\b[^.!?\n]{0,40}\baction hub|transferred\b[^.!?\n]{0,40}\baction hub|saved\b[^.!?\n]{0,40}\baction hub)\b[^.!?\n]*[.!?]?/gi,
+      " "
+    )
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 const PLAN_STRUCTURED_OUTPUT_PATTERN =
   /^#{1,6}\s*(reflection|focus plan|first step|action plan|development plan)\b/im;
 const CLARIFICATION_PROMPT_PATTERN =
@@ -1217,10 +1232,6 @@ export async function POST(request: Request) {
     (message) =>
       message.role === "assistant" && message.content.toLowerCase().includes(END_SESSION_QUESTION.toLowerCase())
   );
-  const hasAskedPlanFeasibilityPrompt = allMessages.some(
-    (message) =>
-      message.role === "assistant" && message.content.toLowerCase().includes(PLAN_FEASIBILITY_QUESTION.toLowerCase())
-  );
   const hasGeneratedPlanAlready = allMessages.some(
     (message) =>
       message.role === "assistant" &&
@@ -1232,10 +1243,11 @@ export async function POST(request: Request) {
     hasAskedPlanOptIn &&
     isAffirmative(latestUserMessage) &&
     !isNegative(latestUserMessage);
+  const previousAskedTransfer =
+    asksToTransferActions(previousAssistantMessage) ||
+    previousAssistantMessage.toLowerCase().includes(PLAN_FEASIBILITY_QUESTION.toLowerCase());
   const hasUserApprovedPlanFeasibility =
-    hasAskedPlanFeasibilityPrompt &&
-    isAffirmative(latestUserMessage) &&
-    !isNegative(latestUserMessage);
+    previousAskedTransfer && acceptsActionTransferReply(latestUserMessage);
   const hasUserAcceptedManagerSupport =
     hasAskedManagerSupportOptIn &&
     isAffirmative(latestUserMessage) &&
@@ -1293,6 +1305,12 @@ export async function POST(request: Request) {
     year: "numeric",
     timeZone: "Europe/London"
   }).format(new Date());
+
+  if (previousAskedTransfer && refusesActionTransfer(latestUserMessage)) {
+    return NextResponse.json({
+      text: "No problem. Those actions stay out of the Action Hub for now. You can move them when you are ready, or we can adjust the plan."
+    });
+  }
 
   if (shouldOfferManagerSupportPrompt) {
     return NextResponse.json({
@@ -1475,8 +1493,9 @@ export async function POST(request: Request) {
       ? "Keep total plan output between 90 and 170 words."
       : "Do not include references/citations/source lists.",
     planRequested
-      ? "In plan mode, end after the First Step; the app adds the question asking the coachee to confirm the actions and dates."
+      ? `In plan mode, end after the First Step. Do not add your own closing question. Do not say the actions are already in the Action Hub. The app asks exactly: "${ACTION_HUB_TRANSFER_QUESTION}"`
       : "In coaching mode, always end your response with one clear follow-up question to continue a two-way dialogue.",
+    "Never claim that actions have already been transferred into the Action Hub before the coachee agrees to that transfer.",
     managerSupportRequested && explicitManagerExecutionRequested
       ? "Because the coachee explicitly requested manager execution support, include concise talking prompts and an optional short manager email draft."
       : "Do not generate manager meeting prompts or email drafts unless the coachee explicitly asks for those artifacts.",
@@ -1669,13 +1688,17 @@ export async function POST(request: Request) {
       .split("\n")
       .filter((line) => {
         const trimmed = line.trim();
-        if (/^([-*+]|\d+[.)]|#)/.test(trimmed) || /does this action plan work for you/i.test(trimmed)) return true;
+        if (/^([-*+]|\d+[.)]|#)/.test(trimmed)) return true;
+        if (/do you want the actions to be transferred to the action hub/i.test(trimmed)) return true;
         return !(trimmed.endsWith("?") || /^(please )?(let me know|confirm)\b.*\b(actions?|dates?|plan)\b/i.test(trimmed));
       })
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
-    if (!/does this action plan work for you\??/i.test(text)) {
+    text = stripPrematureActionHubClaims(text)
+      .replace(/\n*does this action plan work for you\??[^\n]*/gi, "")
+      .trim();
+    if (!/do you want the actions to be transferred to the action hub\??/i.test(text)) {
       text = `${text}\n\n${PLAN_FEASIBILITY_QUESTION}`;
     }
   }
