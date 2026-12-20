@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  acceptsActionTransferReply,
   acceptsDiscussedPlan,
   acceptsPlan,
   acceptedVoicePlan,
+  ACTION_HUB_TRANSFER_QUESTION,
+  asksToTransferActions,
   displayedDiscussedPlan,
+  refusesActionTransfer,
   rejectsPlan
 } from "../lib/agreement.ts";
 
@@ -103,6 +107,87 @@ test("a yes to ending the session does not approve an unaccepted Focus Plan", ()
   ];
   assert.equal(acceptedVoicePlan(messages, today).length, 0);
   assert.equal(displayedDiscussedPlan(messages, today).length, 3);
+});
+
+const transferQuestion = ACTION_HUB_TRANSFER_QUESTION;
+
+const planWithTransferAsk = [
+  focusPlan,
+  "",
+  transferQuestion
+].join("\n");
+
+test("combined yeses agree, and a condition or a change request still does not", () => {
+  assert.equal(acceptsDiscussedPlan("I'm happy with that, let's go with that"), true);
+  assert.equal(acceptsPlan("I’m happy with that, let’s go with that"), true);
+  assert.equal(acceptsPlan("Yes. Let's go with that."), true);
+  assert.equal(acceptsPlan("please do"), true);
+  assert.equal(acceptsPlan("I'm happy with that, but change the dates."), false);
+  assert.equal(acceptsPlan("I'm happy with that, let's go with that if Friday moves."), false);
+  assert.equal(acceptsDiscussedPlan("I'm happy with that, but let's go with that."), false);
+});
+
+test("the coach transfer question is recognised, including spoken variations", () => {
+  assert.equal(asksToTransferActions(transferQuestion), true);
+  assert.equal(asksToTransferActions("Would you like me to transfer these actions to the Action Hub?"), true);
+  assert.equal(asksToTransferActions("Shall I move these actions to the Action Hub?"), true);
+  assert.equal(asksToTransferActions("Would you like to end the coaching session now?"), false);
+  assert.equal(asksToTransferActions("Great, your plan is agreed. It's in the Action Hub."), false);
+});
+
+test("a yes to the transfer question moves every Focus Plan item", () => {
+  const assistants = [{ role: "assistant", content: planWithTransferAsk }];
+  const activities = [
+    "Draft an outline of your talk",
+    "Practice the draft with a trusted colleague",
+    "Do a full run-through to build confidence"
+  ];
+  for (const reply of ["yes", "yes please", "I'm happy with that, let's go with that", "go ahead", "please do", "yes, please transfer them", "sounds good, move them over"]) {
+    assert.equal(acceptsActionTransferReply(reply), true, reply);
+    assert.equal(refusesActionTransfer(reply), false, reply);
+    const agreed = acceptedVoicePlan([...assistants, { role: "user", content: reply }], today);
+    assert.deepEqual(agreed.map((item) => item.activity), activities, reply);
+  }
+});
+
+test("no and not yet after the transfer question do not move the plan", () => {
+  const assistants = [{ role: "assistant", content: planWithTransferAsk }];
+  for (const reply of ["no", "not yet", "don't transfer"]) {
+    assert.equal(acceptsActionTransferReply(reply), false, reply);
+    assert.equal(acceptedVoicePlan([...assistants, { role: "user", content: reply }], today).length, 0, reply);
+  }
+  assert.equal(displayedDiscussedPlan([...assistants, { role: "user", content: "not yet" }], today).length, 3);
+  assert.equal(displayedDiscussedPlan([...assistants, { role: "user", content: "don't transfer" }], today).length, 3);
+  assert.deepEqual(displayedDiscussedPlan([...assistants, { role: "user", content: "no" }], today), []);
+  assert.equal(rejectsPlan("no"), true);
+  assert.equal(rejectsPlan("not yet"), false);
+});
+
+test("yes to ending the session still does not transfer a plan", () => {
+  const messages = [
+    { role: "assistant", content: planWithTransferAsk },
+    { role: "assistant", content: "Would you like to end the coaching session now?" },
+    { role: "user", content: "yes" }
+  ];
+  assert.equal(acceptedVoicePlan(messages, today).length, 0);
+  assert.equal(displayedDiscussedPlan(messages, today).length, 3);
+});
+
+test("a voice transcript transfers when the coach asks and the coachee says yes", () => {
+  const messages = [
+    { role: "assistant", content: "Here is your focus plan." },
+    { role: "assistant", content: "First, book a 20-minute conversation with your manager by Friday." },
+    { role: "assistant", content: "Second, write down three priorities before that meeting." },
+    { role: "assistant", content: "Do you want the actions to be transferred to the Action Hub?" },
+    { role: "user", content: "yes" }
+  ];
+  const agreed = acceptedVoicePlan(messages, today);
+  assert.deepEqual(agreed.map((item) => item.activity), [
+    "book a 20-minute conversation with your manager",
+    "write down three priorities before that meeting"
+  ]);
+  assert.equal(agreed[0].dueDate, "2026-12-18");
+  assert.equal(acceptedVoicePlan(messages.slice(0, -1).concat({ role: "user", content: "not yet" }), today).length, 0);
 });
 
 test("split spoken plans transfer on natural agreement and keep every step", () => {

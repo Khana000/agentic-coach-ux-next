@@ -1,20 +1,52 @@
 import { extractPlanItemsFromPlanText, normalisePlanItems, resolveDueDate, type PlanItem } from "./action-plan";
 
-// A reply can accept only the proposal immediately preceding it.
-export function acceptsPlan(reply: string) {
-  const answer = reply
+export const ACTION_HUB_TRANSFER_QUESTION = "Do you want the actions to be transferred to the Action Hub?";
+
+const normalizeReply = (reply: string) =>
+  reply
     .trim()
     .toLowerCase()
     .replace(/’/g, "'")
     .replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, "")
     .replace(/[.!]+$/, "");
-  // Natural assent may be followed by a separate courtesy sentence. Keep the
-  // entire answer anchored so conditional approval or requested changes cannot pass.
-  const assent = answer.replace(/[.!]?\s+(?:thank you|thanks)$/, "").replace(/[.!]+$/, "");
-  if (/^(?:(?:yes|yeah|yep|okay|ok|sure)[, ]+)?(?:that|this|it) (?:would be|sounds|is) (?:really |very )?(?:good|great|helpful|fine|perfect)$/.test(assent)) return true;
-  return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) (?:fine|happy) with (?:it|that|this|the plan)|let's go with (?:it|that|this|the plan)|(?:that|this) sounds like a good plan|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
-    assent,
-  );
+
+// Natural assent may be followed by a separate courtesy sentence.
+const courtesyStripped = (answer: string) =>
+  answer.replace(/[.!]?\s+(?:thank you|thanks)$/, "").replace(/[.!]+$/, "");
+
+const NATURAL_ASSENT =
+  /^(?:(?:yes|yeah|yep|okay|ok|sure)[, ]+)?(?:that|this|it) (?:would be|sounds|is) (?:really |very )?(?:good|great|helpful|fine|perfect)$/;
+
+const PHRASE_ASSENT =
+  /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please do|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) (?:fine|happy) with (?:it|that|this|the plan)|let's go with (?:it|that|this|the plan)|(?:that|this) sounds like a good plan|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/;
+
+// A condition, refusal, or requested change keeps the whole reply from counting as agreement.
+const ASSENT_DISQUALIFIER =
+  /\b(?:but|except|however|although|though|if|unless|only|not|no|nah|nope|don'?t|do not|cannot|can't|change|instead|maybe|might|without)\b/i;
+
+const TRANSFER_MOVE_CLAUSE =
+  /^(?:please\s+)?(?:transfer|move|send|add|put) (?:them|these|those|it|the actions?)(?:\s+(?:over|across|there))?$/;
+
+const isSingleAssent = (clause: string) => {
+  const text = clause.trim().replace(/[.!]+$/, "");
+  return Boolean(text) && (NATURAL_ASSENT.test(text) || PHRASE_ASSENT.test(text));
+};
+
+const splitClauses = (assent: string) =>
+  assent
+    .split(/\s*[,;]\s+|\s*\.\s+/)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+
+// A reply can accept only the proposal immediately preceding it.
+// Several unqualified yeses in one reply ("I'm happy with that, let's go with that") still agree.
+export function acceptsPlan(reply: string) {
+  const assent = courtesyStripped(normalizeReply(reply));
+  if (!assent || assent.includes("?")) return false;
+  if (NATURAL_ASSENT.test(assent) || PHRASE_ASSENT.test(assent)) return true;
+  if (ASSENT_DISQUALIFIER.test(assent)) return false;
+  const clauses = splitClauses(assent);
+  return clauses.length >= 2 && clauses.every(isSingleAssent);
 }
 
 /** A direct no to the proposal. Conditional wording is not a rejection and not an acceptance. */
@@ -23,6 +55,37 @@ export function rejectsPlan(reply: string) {
   if (!normalized || acceptsPlan(normalized)) return false;
   if (/^(?:no|nah|nope)\b/.test(normalized)) return true;
   return /\b(?:don't agree|do not agree|not now|decline|reject|skip it|leave it)\b/i.test(normalized);
+}
+
+/** The coach asked whether to move the displayed actions into the Action Hub. */
+export function asksToTransferActions(text: string) {
+  const normalized = text.replace(/’/g, "'");
+  return /\b(?:do you want(?: me)?|would you like(?: me)?|shall i|should i|can i|may i)\b[^?\n]{0,180}\b(?:transfer(?:red)?|move|moved)\b[^?\n]{0,80}\baction hub\b/i.test(
+    normalized
+  );
+}
+
+/** A no to the transfer question. "Not yet" keeps the plan on screen without moving it. */
+export function refusesActionTransfer(reply: string) {
+  const normalized = reply.trim().toLowerCase().replace(/’/g, "'");
+  if (!normalized) return false;
+  if (/^(?:no|nah|nope)\b/.test(normalized)) return true;
+  return /\b(?:not yet|not now|don'?t transfer|do not transfer|don'?t move|do not move)\b/i.test(normalized);
+}
+
+/**
+ * Yes to a transfer question: a short yes, a combined yes, or a yes plus a move instruction.
+ * A refusal or a condition does not agree.
+ */
+export function acceptsActionTransferReply(reply: string) {
+  if (refusesActionTransfer(reply)) return false;
+  if (acceptsDiscussedPlan(reply)) return true;
+  const assent = courtesyStripped(normalizeReply(reply));
+  if (!assent || assent.includes("?")) return false;
+  if (ASSENT_DISQUALIFIER.test(assent)) return false;
+  const clauses = splitClauses(assent);
+  if (clauses.length < 2) return false;
+  return clauses.every((clause) => isSingleAssent(clause) || TRANSFER_MOVE_CLAUSE.test(clause));
 }
 
 export function statedCommitments(messages: { role: string; content: string }[]) {
@@ -152,7 +215,7 @@ const stripVoiceFillers = (text: string) => text.trim().replace(/^(?:(?:uh+|um+|
 const voicePlanAssent = (text: string) =>
   acceptsPlan(text) || /^(?:yes|yeah|yep)[,\s]+(?:it|that|this) (?:does|works)[.!]?$/i.test(stripVoiceFillers(text));
 
-/** Agreement that can move a discussed plan into Action Hub. Still a whole-reply match. */
+/** Agreement that can move a discussed plan into Action Hub, including combined yeses. */
 export function acceptsDiscussedPlan(reply: string) {
   return voicePlanAssent(reply);
 }
@@ -212,8 +275,9 @@ export function acceptedVoicePlan(
   let pending: PlanItem[] = [];
   let accepted: PlanItem[] = [];
   let assistantBuffer: string[] = [];
+  let transferAsked = false;
 
-  const flushAssistant = () => {
+  const flushAssistant = (upToIndex: number) => {
     if (!assistantBuffer.length) return;
     const content = assistantBuffer.join("\n");
     assistantBuffer = [];
@@ -221,11 +285,16 @@ export function acceptedVoicePlan(
     // ends the session and must not approve the plan.
     if (asksVoiceEnd(content)) {
       pending = [];
+      transferAsked = false;
       return;
     }
     const items = planFromCoachText(content, today);
+    const asking = asksToTransferActions(content);
     if (items.length) pending = items;
-    else if (!isVoicePlanConfirmationQuestion(content)) pending = [];
+    else if (asking) {
+      if (!pending.length) pending = displayedDiscussedPlan(messages.slice(0, upToIndex), today);
+    } else if (!isVoicePlanConfirmationQuestion(content)) pending = [];
+    transferAsked = asking;
   };
 
   for (let i = 0; i < messages.length; i++) {
@@ -234,15 +303,17 @@ export function acceptedVoicePlan(
       assistantBuffer.push(content);
       continue;
     }
-    flushAssistant();
+    flushAssistant(i);
     if (role === "user") {
-      if (pending.length && voicePlanAssent(content)) {
+      const agrees = voicePlanAssent(content) || (transferAsked && acceptsActionTransferReply(content));
+      if (pending.length && agrees && !refusesActionTransfer(content)) {
         if (!latestOnly || i === messages.length - 1) accepted = pending;
       }
       pending = [];
+      transferAsked = false;
     }
   }
-  flushAssistant();
+  flushAssistant(messages.length);
   return accepted;
 }
 

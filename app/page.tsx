@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { acceptsDiscussedPlan as isPlanApprovedMessage, acceptedVoicePlan, dateRequestActions, displayedDiscussedPlan, isVoiceEndApproval, isVoicePlanConfirmationQuestion, rejectsPlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
+import { acceptsActionTransferReply, acceptsDiscussedPlan as isPlanApprovedMessage, acceptedVoicePlan, asksToTransferActions, dateRequestActions, displayedDiscussedPlan, isVoiceEndApproval, isVoicePlanConfirmationQuestion, refusesActionTransfer, rejectsPlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
@@ -677,7 +677,7 @@ const parseActionDueDateInput = (raw: string) => {
 const isPlanRejectedMessage = (text: string) => rejectsPlan(text);
 
 const hasPlanTransferSignal = (text: string, itemCount: number) =>
-  PLAN_OUTPUT_PATTERN.test(text) || /does this action plan work for you\??/i.test(text) || itemCount >= 1 && PLAN_TRANSFER_SIGNAL_PATTERN.test(text);
+  PLAN_OUTPUT_PATTERN.test(text) || /does this action plan work for you\??/i.test(text) || asksToTransferActions(text) || itemCount >= 1 && PLAN_TRANSFER_SIGNAL_PATTERN.test(text);
 
 const isEndSessionApprovedMessage = (text: string) => {
   const normalized = text.trim();
@@ -1259,6 +1259,8 @@ export default function HomePage() {
           appendLiveMessage("assistant", assistantText);
           if (END_SESSION_PROMPT_PATTERN.test(assistantText)) {
             awaitingEndSessionApprovalRef.current = true;
+          } else if (asksToTransferActions(assistantText)) {
+            awaitingEndSessionApprovalRef.current = false;
           } else if (/hopefully you found this of use/i.test(assistantText)) {
             awaitingEndSessionApprovalRef.current = false;
             if (sessionActiveRef.current) {
@@ -1729,12 +1731,15 @@ export default function HomePage() {
     const previous = chatMessages[chatMessages.length - 2];
     const safeBefore = chatMessages.slice(0, -1).filter((message) => !isSafetyReplyMessage(message));
     const discussed = displayedDiscussedPlan(safeBefore, londonToday());
+    const previousContent = previous?.role === "assistant" ? previous.content : "";
+    const previousAskedTransfer = asksToTransferActions(previousContent) && !END_SESSION_PROMPT_PATTERN.test(previousContent);
     const previousIsProposal = Boolean(
       previous?.role === "assistant" &&
-      !END_SESSION_PROMPT_PATTERN.test(previous.content) &&
+      !END_SESSION_PROMPT_PATTERN.test(previousContent) &&
       (displayedDiscussedPlan([previous], londonToday()).length > 0 ||
-        isVoicePlanConfirmationQuestion(previous.content) ||
-        /does this action plan work for you/i.test(previous.content) ||
+        isVoicePlanConfirmationQuestion(previousContent) ||
+        previousAskedTransfer ||
+        /does this action plan work for you/i.test(previousContent) ||
         proposalTurn.current === chatMessages.length - 1 ||
         pendingPlanAssistantIndexRef.current === chatMessages.length - 2)
     );
@@ -1744,8 +1749,9 @@ export default function HomePage() {
       setStatusMessage("That plan stays out of Action Hub.");
       return;
     }
-    // Agreement has to answer the plan itself. A later "yes" to ending the session does not count.
-    if ((planDraftRef.current?.length || discussed.length) && previousIsProposal && reply && !isPlanRejectedMessage(reply) && isPlanApprovedMessage(reply) && !planConfirmedRef.current) {
+    // Agreement has to answer the plan or the transfer question. A later "yes" to ending the session does not count.
+    const approvesTransfer = previousAskedTransfer ? acceptsActionTransferReply(reply) : isPlanApprovedMessage(reply);
+    if ((planDraftRef.current?.length || discussed.length) && previousIsProposal && reply && !isPlanRejectedMessage(reply) && !refusesActionTransfer(reply) && approvesTransfer && !planConfirmedRef.current) {
       moveDiscussedPlanToHub(planDraftRef.current?.length ? undefined : discussed);
       return;
     }
@@ -1763,7 +1769,9 @@ export default function HomePage() {
     }
 
     const text = lastMessage.content.trim();
-    if (!text || isPlanRejectedMessage(text) || !isPlanApprovedMessage(text)) {
+    const pendingCoach = chatMessages[pendingPlanAssistantIndexRef.current]?.content ?? "";
+    const pendingApproved = asksToTransferActions(pendingCoach) ? acceptsActionTransferReply(text) : isPlanApprovedMessage(text);
+    if (!text || isPlanRejectedMessage(text) || refusesActionTransfer(text) || !pendingApproved) {
       return;
     }
 
@@ -3324,7 +3332,7 @@ export default function HomePage() {
           ? { role: "assistant", content: assistantText, safety }
           : { role: "assistant", content: assistantText };
         const updatedMessages = [...nextMessages, assistantMessage];
-        // Structured plan (never sent with safety replies): show it in the Action Hub for review before confirming.
+        // Structured plan (never sent with safety replies): keep it beside the chat until the coachee agrees to transfer.
         // The server already resolved the wording against today (Europe/London) when it built the plan, so its dates are
         // authoritative here: re-resolving dateText on the client could contradict them (D12).
         const planItems = !safety && data?.plan ? normalisePlanItems(data.plan.items, londonToday(), { restore: true }) : [];
@@ -3333,7 +3341,7 @@ export default function HomePage() {
           setPlanDraft(planItems);
           setPlanConfirmed(false);
           setPlanFeedback(null);
-          setStatusMessage("Your action plan is in the Action Hub. Check the dates, then confirm it or reply yes.");
+          setStatusMessage("Action plan discussed. It stays out of Action Hub until you agree to transfer it.");
         }
         recorder.log("assistant", assistantMessage.content);
         setChatMessages(updatedMessages);
