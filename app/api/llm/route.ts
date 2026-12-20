@@ -1,5 +1,6 @@
+import { requireCoachingAccess } from "../../../lib/server/tester-sessions";
 import { NextResponse } from "next/server";
-import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
+import { CHAT_LIMITS } from "../../../lib/server/access";
 import { errorPayload, parsePrompt, readJsonBody, successOf } from "../../../lib/server/request-validation";
 
 type LlmRequest = {
@@ -10,7 +11,7 @@ type LlmRequest = {
 };
 
 export async function POST(request: Request) {
-  const access = requireAccess(request, CHAT_LIMITS());
+  const access = await requireCoachingAccess(request, CHAT_LIMITS());
   if (!access.ok) {
     return access.response;
   }

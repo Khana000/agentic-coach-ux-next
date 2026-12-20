@@ -2043,7 +2043,7 @@ export default function HomePage() {
           }
         });
       }
-      const allowDirectAgent = !conversationToken && Boolean(agentId);
+      const allowDirectAgent = !testerName && !conversationToken && Boolean(agentId);
       if (allowDirectAgent) {
         attempts.push({
           label: "agent + webrtc",
@@ -2322,25 +2322,39 @@ export default function HomePage() {
     return true;
   };
 
+  const startRequestPending = useRef(false);
+  const testerAttempt = useRef<string | null>(null);
   const startSelectedSession = async () => {
-    if (coachingStartModeRef.current === "text") {
-      await loadTrackedActions();
+    if (startRequestPending.current || sessionActiveRef.current) return;
+    startRequestPending.current = true;
+    try {
+      testerAttempt.current ??= crypto.randomUUID();
+      const response = await fetch("/api/access/coaching-session", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attempt: testerAttempt.current }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setErrorMessage(result.error || "Coaching could not start. Please try again.");
+        return;
+      }
+      if (coachingStartModeRef.current === "text") await loadTrackedActions();
+      if (!startTextSession()) return;
+      if (coachingStartMode === "voice") { await startVoiceSession(); return; }
+      await stopVoiceSession();
+    } catch {
+      setErrorMessage("Coaching could not start. Please try again.");
+    } finally {
+      startRequestPending.current = false;
     }
-    const started = startTextSession();
-    if (!started) {
-      return;
-    }
-
-    if (coachingStartMode === "voice") {
-      await startVoiceSession();
-      return;
-    }
-
-    await stopVoiceSession();
   };
 
   const releaseActiveSession = () => {
     recorder.stop();
+    if (sessionActiveRef.current && testerName) {
+      void fetch("/api/access/coaching-session", { method: "DELETE", keepalive: true }).catch(() => {});
+    }
+    testerAttempt.current = null;
     if (!REQUIRE_BETA_LOGIN) {
       if (isSharedTestMode()) {
         const trialUser = "TestUser";

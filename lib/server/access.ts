@@ -15,7 +15,7 @@ import { rateLimit, getClientIp } from "./rate-limit";
 
 export const ACCESS_COOKIE_NAME = "ac_access";
 
-type AccessPayload = { sid: string; iat: number; exp: number; ownerGrant?: string; testerId?: string };
+export type AccessPayload = { sid: string; iat: number; exp: number; ownerGrant?: string; testerId?: string; testerBrowser?: string; testerAttempt?: string };
 
 export type AccessResult =
   | { ok: true; sid: string; response?: undefined }
@@ -83,10 +83,14 @@ const verifiedOwnerCode = (candidate: string) => {
   return Boolean(code) && safeEqual(code, candidate.trim());
 };
 
-export const createAccessToken = (candidate = "", testerId?: string) => {
+export const createAccessToken = (candidate = "", testerId?: string, testerSession?: { browser: string; attempt: string }) => {
   const now = Math.floor(Date.now() / 1000);
   const payload: AccessPayload = { sid: testerId ? "tester-" + testerId : randomUUID(), iat: now, exp: now + getTtlSeconds() };
-  if (testerId) payload.testerId = testerId;
+  if (testerId) {
+    payload.testerId = testerId;
+    payload.testerBrowser = testerSession?.browser ?? randomUUID();
+    if (testerSession?.attempt) payload.testerAttempt = testerSession.attempt;
+  }
   else if (verifiedOwnerCode(candidate)) payload.ownerGrant = ownerGrant(configuredOwnerCode());
   const body = base64url(JSON.stringify(payload));
   return { token: `${body}.${sign(body)}`, maxAge: getTtlSeconds() };

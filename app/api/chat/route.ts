@@ -1,7 +1,8 @@
+import { requireCoachingAccess } from "../../../lib/server/tester-sessions";
 import { measureOperation } from "../../../lib/server/operations";
 import { NextResponse } from "next/server";
 import { actionsClaimedDone, formatPriorActionsForCoach } from "../../../lib/action-record";
-import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
+import { CHAT_LIMITS } from "../../../lib/server/access";
 import { listOwnerActions } from "../../../lib/server/action-storage";
 import { logActionStorageError } from "../../../lib/server/session-storage";
 import { coachingLanguage, isFrenchPlanAssent } from "../../../lib/coaching-language";
@@ -1151,7 +1152,7 @@ export async function POST(request: Request) {
 }
 
 async function handleMeasuredRequest(request: Request) {
-  const access = requireAccess(request, CHAT_LIMITS());
+  const access = await requireCoachingAccess(request, CHAT_LIMITS());
   if (!access.ok) {
     return access.response;
   }

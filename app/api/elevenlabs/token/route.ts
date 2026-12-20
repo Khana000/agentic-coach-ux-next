@@ -1,6 +1,7 @@
+import { requireCoachingAccess } from "../../../../lib/server/tester-sessions";
 import { measureOperation } from "../../../../lib/server/operations";
 import { NextResponse } from "next/server";
-import { VOICE_TOKEN_LIMITS, requireAccess } from "../../../../lib/server/access";
+import { VOICE_TOKEN_LIMITS, getAccessFromRequest } from "../../../../lib/server/access";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
 }
 
 async function handleMeasuredRequest(request: Request) {
-  const access = requireAccess(request, VOICE_TOKEN_LIMITS());
+  const access = await requireCoachingAccess(request, VOICE_TOKEN_LIMITS());
   if (!access.ok) {
     return access.response;
   }
@@ -52,7 +53,7 @@ async function handleMeasuredRequest(request: Request) {
 
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim() ?? "";
   if (!apiKey) {
-    if (process.env.ELEVENLABS_ALLOW_PUBLIC_AGENT === "true") {
+    if (!getAccessFromRequest(request)?.testerId && process.env.ELEVENLABS_ALLOW_PUBLIC_AGENT === "true") {
       return NextResponse.json({ token: "", agentId, mode: "public" });
     }
     console.error("[elevenlabs/token] Not configured: set ELEVENLABS_API_KEY (or ELEVENLABS_ALLOW_PUBLIC_AGENT=true).");

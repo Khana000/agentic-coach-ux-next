@@ -1,5 +1,4 @@
 import { timingSafeEqual } from "crypto";
-import getMongoClient from "../mongodb";
 
 export type NamedTester = { id: string; code: string; name: string };
 export const TESTER_USE_LIMIT = 2;
@@ -34,22 +33,3 @@ export const findTester = (candidate: string) => {
     return a.length === input.length && timingSafeEqual(a, input);
   });
 };
-
-/** Global per-code counter. No name or credential is stored. A concurrent third claimant cannot win. */
-export async function redeemTester(id: string) {
-  const mongo = await getMongoClient();
-  const collection = mongo.db(process.env["MONGO_DB_NAME"]?.trim() || "coaching")
-    .collection<{ _id: string; used: number }>("named_tester_redemptions_v1");
-  try {
-    await collection.updateOne({ _id: id }, { $setOnInsert: { used: 0 } }, { upsert: true });
-  } catch (err) {
-    // Initial upserts may race; the existing row is still the sole counter.
-    if ((err as { code?: number })?.code !== 11000) throw err;
-  }
-  const next = await collection.findOneAndUpdate(
-    { _id: id, used: { $lt: TESTER_USE_LIMIT } },
-    { $inc: { used: 1 } },
-    { returnDocument: "after" },
-  );
-  return next ? TESTER_USE_LIMIT - next.used : null;
-}

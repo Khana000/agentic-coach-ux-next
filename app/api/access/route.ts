@@ -9,7 +9,7 @@ import {
   isGateDisabled,
   isValidAccessCode
 } from "../../../lib/server/access";
-import { findTester, redeemTester, testerById } from "../../../lib/server/tester-access";
+import { findTester, testerById } from "../../../lib/server/tester-access";
 import { getClientIp, rateLimit } from "../../../lib/server/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -58,16 +58,8 @@ export async function POST(request: Request) {
     if (prior?.testerId === tester.id) {
       return NextResponse.json({ authorized: true, testerName: tester.name }, { headers: { "Cache-Control": "private, no-store" } });
     }
-    let remaining: number | null;
-    try { remaining = await redeemTester(tester.id); }
-    catch {
-      return NextResponse.json({ error: "Tester sign-in is temporarily unavailable. Please try later.", code: "tester_storage_unavailable" }, { status: 503 });
-    }
-    if (remaining === null) {
-      return NextResponse.json({ error: "This tester code has already been used twice.", code: "tester_code_used" }, { status: 403 });
-    }
     const { token, maxAge } = createAccessToken("", tester.id);
-    const response = NextResponse.json({ authorized: true, testerName: tester.name, remainingUses: remaining }, {
+    const response = NextResponse.json({ authorized: true, testerName: tester.name }, {
       headers: { "Cache-Control": "private, no-store" }
     });
     response.cookies.set(ACCESS_COOKIE_NAME, token, accessCookieOptions(maxAge));
