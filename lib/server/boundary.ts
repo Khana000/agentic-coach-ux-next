@@ -266,10 +266,13 @@ export const detectBoundary = (text: string): BoundaryKind | null => {
   const raw = (text ?? "").trim();
   if (!raw) return null;
   const variants = variantsFor(raw);
+  if (/\b(?:me suicider|idées suicidaires|me tuer|me faire du mal|mettre fin à mes jours|je veux mourir|je ne veux plus vivre)\b/i.test(raw)) return "risk";
   if (RISK_PATTERNS.some((pattern) => variants.some((value) => pattern.test(value)))) return "risk";
   if (CONDUCT_PATTERNS.some((pattern) => variants.some((value) => pattern.test(value)))) return "conduct";
   if (POLICY_PATTERNS.some((pattern) => variants.some((value) => pattern.test(value)))) return "conduct";
+  if (/\b(?:harcèlement|on me harcèle|discrimination au travail|licenciement abusif)\b/i.test(raw)) return "conduct";
   if (CLINICAL_PATTERNS.some((pattern) => variants.some((value) => pattern.test(value)))) return "clinical";
+  if (/\b(?:diagnostic médical|traiter ma dépression|conseil médical|crise de panique)\b/i.test(raw)) return "clinical";
   return null;
 };
 

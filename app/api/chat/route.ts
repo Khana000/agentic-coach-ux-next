@@ -3,6 +3,7 @@ import { actionsClaimedDone, formatPriorActionsForCoach } from "../../../lib/act
 import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
 import { listOwnerActions } from "../../../lib/server/action-storage";
 import { logActionStorageError } from "../../../lib/server/session-storage";
+import { coachingLanguage, isFrenchPlanAssent } from "../../../lib/coaching-language";
 import { BOUNDARY_SYSTEM_RULES, detectBoundary, getBoundaryReply } from "../../../lib/server/boundary";
 import { errorPayload, parseChatMessages, readJsonBody, successOf } from "../../../lib/server/request-validation";
 import { looksLikeSafetyReply } from "../../../lib/safety-reply";
@@ -27,6 +28,7 @@ type ChatMessage = {
 type ChatRequest = {
   messages?: ChatMessage[];
   context?: string;
+  language?: string;
   style?: string;
   coachGender?: "male" | "female";
   nowState?: Record<string, string>;
@@ -1152,6 +1154,7 @@ export async function POST(request: Request) {
   }
 
   const payload = successOf(parsed).value as ChatRequest;
+  const french = coachingLanguage(payload.language) === "fr";
   const allMessages = successOf(parsedMessages).messages;
 
   // Pass only role + content upstream (clients may attach UI-only fields such as a safety flag).
@@ -1164,7 +1167,12 @@ export async function POST(request: Request) {
     allMessages.filter((message) => message.role === "assistant").map((message) => message.content)
   );
   if (boundaryReply) {
-    return NextResponse.json({ text: boundaryReply.text, boundary: boundaryReply.kind });
+    const frenchBoundary = {
+      risk: "Merci de m’en avoir parlé. Votre sécurité passe en premier. Si vous risquez de vous faire du mal ou si vous êtes en danger immédiat, contactez maintenant les services d’urgence de votre pays ou allez aux urgences. Si vous le pouvez, demandez à une personne de confiance de rester avec vous. Ce service de coaching ne remplace pas une aide médicale ou de crise.",
+      conduct: "Merci de m’en avoir parlé. Ce service de coaching ne donne pas de conseil sur les politiques RH ni sur le droit du travail. Parlez-en à vos RH, à un responsable de confiance ou à un spécialiste du droit du travail. Nous pouvons préparer cette conversation ensemble.",
+      clinical: "Merci de m’en avoir parlé. Ce service de coaching ne donne pas de conseil médical. Un professionnel de santé qualifié pourra vous aider. Si vous le souhaitez, nous pouvons continuer à travailler sur la situation professionnelle."
+    };
+    return NextResponse.json({ text: french ? frenchBoundary[boundaryReply.kind] : boundaryReply.text, boundary: boundaryReply.kind });
   }
 
   const userTurnCount = trimmedMessages.filter((message) => message.role === "user").length;
@@ -1188,7 +1196,8 @@ export async function POST(request: Request) {
   const discussionCompletePattern =
     /\b(that'?s all|that helps for now|i'?m done(?: for now)?|im done(?: for now)?|wrap (this|it) up|wrap[- ]up|summari[sz]e|end (the )?(coaching )?session|finish (the )?(coaching )?session|close (the )?(coaching )?session|close this out|we can stop here|we can end here|enough for today)\b/i;
 
-  const explicitPlanRequested = explicitPlanRequestPattern.test(latestUserMessage);
+  const explicitPlanRequested = explicitPlanRequestPattern.test(latestUserMessage) || (french
+    && /^(?:pouvez-vous |pourriez-vous |merci de )?(?:proposez|proposer|créez|créer|préparez|préparer|rédigez|rédiger|faites|faire)\b.{0,70}\bplan\b/i.test(latestUserMessage.trim()));
   const managerSupportDeclinedThisTurn =
     explicitManagerDeclinePattern.test(latestUserMessage) || managerRedirectToSelfPattern.test(latestUserMessage);
   const explicitManagerSupportRequested =
@@ -1230,7 +1239,7 @@ export async function POST(request: Request) {
   const hasUserAcceptedPlan =
     !hasGeneratedPlanAlready &&
     hasAskedPlanOptIn &&
-    isAffirmative(latestUserMessage) &&
+    (isAffirmative(latestUserMessage) || (french && isFrenchPlanAssent(latestUserMessage))) &&
     !isNegative(latestUserMessage);
   const hasUserApprovedPlanFeasibility =
     hasAskedPlanFeasibilityPrompt &&
@@ -1332,7 +1341,7 @@ export async function POST(request: Request) {
       ? buildFallbackPlan()
       : claimedTitles
         ? `Good to hear you have done ${claimedTitles}. Confirm it in your action list and I will keep that progress. What would you like to work on next?`
-        : buildFallbackCoachingReply(latestUserMessage);
+        : french ? "Quel résultat concret aimeriez-vous obtenir dans cette situation professionnelle ?" : buildFallbackCoachingReply(latestUserMessage);
     return NextResponse.json({
       text: fallbackText,
       debug: "local:fallback_no_llm_key",
@@ -1374,6 +1383,7 @@ export async function POST(request: Request) {
   const maxResponseTokens = planRequested ? 380 : 120;
   const systemPrompt = [
     "You are an executive coaching assistant.",
+    ...(french ? ["Reply in natural French using vous. Write all coaching prose and action titles in French. Keep machine-readable headings, due: and exact consent questions unchanged; the UI localizes display. For French dates emit ISO YYYY-MM-DD after due:. Apply all safety rules in French as well."] : []),
     `The user selected a ${coachGender} coach persona.`,
     "Keep that persona consistent if self-reference is needed, without using stereotypes.",
     "Primary mode is coaching dialogue, not plan generation.",
@@ -1521,6 +1531,7 @@ export async function POST(request: Request) {
   // Plan-only prompt, used once if the main reply comes back without the plan structure.
   const planRetryPrompt = [
     "You are an executive coach closing a coaching session. Summarise the coaching actions the coachee agreed in this conversation as a plan.",
+    ...(french ? ["Write the prose and action titles in French, with ISO YYYY-MM-DD dates. Keep the specified headings and due: marker."] : []),
     "Use exactly this structure and nothing else:",
     "## Reflection",
     "1 short paragraph on what the coachee wants to change.",
