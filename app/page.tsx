@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { acceptsActionTransferReply, acceptsDiscussedPlan as isPlanApprovedMessage, acceptedVoicePlan, asksToTransferActions, dateRequestActions, displayedDiscussedPlan, isVoiceEndApproval, isVoicePlanConfirmationQuestion, refusesActionTransfer, rejectsPlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
+import { coachingLanguage, frenchCoachingDisplay, FRENCH_COACH_GREETING, FRENCH_COACH_INSTRUCTION, type CoachingLanguage } from "../lib/coaching-language";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
@@ -80,6 +81,7 @@ type SessionSnapshot = {
   screen: string;
   sessionActive: boolean;
   coachingStartMode: string;
+  language?: CoachingLanguage;
   coachGender: string;
   conversationContext: string;
   chatMessages: ChatMessage[];
@@ -822,6 +824,8 @@ export default function HomePage() {
   const [voiceChannelStatus, setVoiceChannelStatus] = useState<VoiceChannelStatus>("disconnected");
   const [isVoiceAgentSpeaking, setIsVoiceAgentSpeaking] = useState(false);
 
+  const [language, setLanguage] = useState<CoachingLanguage>("en");
+  const french = language === "fr";
   const [coachGender, setCoachGender] = useState<CoachGender>("male");
   const [conversationContext, setConversationContext] =
     useState<(typeof conversationContexts)[number]["id"]>("visibility");
@@ -1057,7 +1061,7 @@ export default function HomePage() {
         role === "assistant" &&
         previous.length === 1 &&
         previous[0].role === "assistant" &&
-        previous[0].content === INITIAL_COACH_MESSAGE;
+        (previous[0].content === INITIAL_COACH_MESSAGE || previous[0].content === FRENCH_COACH_GREETING);
       const next = replacesBuiltInGreeting ? [{ role, content }] : [...previous, { role, content }];
       recorder.log(role, content);
       chatMessagesRef.current = next;
@@ -1473,6 +1477,7 @@ export default function HomePage() {
           setChatMessages(restoredMessages);
           chatMessagesRef.current = restoredMessages;
         }
+        setLanguage(coachingLanguage(snapshot.language));
         if (snapshot.coachGender === "male" || snapshot.coachGender === "female") {
           setCoachGender(snapshot.coachGender);
         }
@@ -1550,6 +1555,7 @@ export default function HomePage() {
       screen,
       sessionActive,
       coachingStartMode,
+      language,
       coachGender,
       conversationContext,
       chatMessages,
@@ -1580,6 +1586,7 @@ export default function HomePage() {
     screen,
     sessionActive,
     coachingStartMode,
+    language,
     coachGender,
     conversationContext,
     chatMessages,
@@ -2092,6 +2099,7 @@ export default function HomePage() {
             : null;
           await elevenConversation.startSession({
             ...attempt.options,
+            ...(french ? { overrides: { agent: { language: "fr" } } } : {}),
             dynamicVariables: { previous_actions: previousActions }
           } as any);
           if (beforeOutput) {
@@ -2108,7 +2116,7 @@ export default function HomePage() {
             window.localStorage.setItem(VOICE_LAST_ATTEMPT_STORAGE_KEY, attempt.label);
           }
           try {
-            elevenConversation.sendContextualUpdate(VOICE_CONTEXT_GUARDRAIL);
+            elevenConversation.sendContextualUpdate(french ? VOICE_CONTEXT_GUARDRAIL + "\n" + FRENCH_COACH_INSTRUCTION : VOICE_CONTEXT_GUARDRAIL);
           } catch {
             // no-op
           }
@@ -2191,6 +2199,7 @@ export default function HomePage() {
   };
 
   const openingForNewSession = () => {
+    if (french) return FRENCH_COACH_GREETING;
     if (coachingStartModeRef.current !== "text") return INITIAL_COACH_MESSAGE;
     return buildActionCheckIn(trackedActionsRef.current, londonToday()) ?? INITIAL_COACH_MESSAGE;
   };
@@ -2679,10 +2688,20 @@ export default function HomePage() {
 
   // Fix #2: the server must unlock this browser (signed httpOnly cookie) before the coaching screen opens.
   const [accessConfigured, setAccessConfigured] = useState(true);
+  const [ownerAccess, setOwnerAccess] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/access", { cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (active) setOwnerAccess(data?.owner === true); })
+      .catch(() => { if (active) setOwnerAccess(false); });
+    return () => { active = false; };
+  }, [screen]);
   const openWelcome = async () => {
     try {
       const response = await fetch("/api/access", { cache: "no-store" });
-      const data = (await response.json()) as { configured?: boolean; authorized?: boolean };
+      const data = (await response.json()) as { configured?: boolean; authorized?: boolean; owner?: boolean };
+      setOwnerAccess(data?.owner === true);
       if (!data?.authorized) {
         setAccessConfigured(data?.configured !== false);
         setScreen("access");
@@ -3289,6 +3308,7 @@ export default function HomePage() {
           messages: nextMessages.map(({ role, content }) => ({ role, content })),
           context: conversationContext,
           coachGender,
+          language,
           style: "balanced"
         })
       });
@@ -3427,6 +3447,12 @@ export default function HomePage() {
           >
             {sessionActive ? "End & go home" : "Home"} <ArrowUpRight size={16} />
           </Button>
+          {ownerAccess ? (
+            sessionActive
+              ? <span className="muted-text">End coaching before opening Operations</span>
+              : <a className="future-text-link" href="/operations">Owner Operations <ArrowUpRight size={16} /></a>
+          ) : null}
+
         </header>
       ) : null}
 
@@ -3494,13 +3520,21 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                <CardTitle>Your coaching conversation</CardTitle>
+                <CardTitle>{french ? "Votre conversation de coaching" : "Your coaching conversation"}</CardTitle>
                 <CardDescription>
-                  Two-way coaching conversation. Choose text or live voice mode.
+                  {french ? "Choisissez un coaching par écrit ou à l’oral." : "Choose text or live voice coaching."}
                 </CardDescription>
               </CardHeader>
 
               <CardContent>
+                <div className="coach-selector">
+                  <Label htmlFor="coaching-language">{french ? "Langue du coaching" : "Coaching language"}</Label>
+                  <Select id="coaching-language" value={language} disabled={sessionActive}
+                    onChange={(event) => setLanguage(coachingLanguage(event.target.value))}>
+                    <option value="en" lang="en">English</option>
+                    <option value="fr" lang="fr">Français</option>
+                  </Select>
+                </div>
                 <div className="session-controls-bar">
                   <div className="inline-actions">
                     <Button
@@ -3509,7 +3543,7 @@ export default function HomePage() {
                       onClick={() => setCoachingStartMode("text")}
                       disabled={sessionActive}
                     >
-                      Coach by text
+                      {french ? "Coaching par écrit" : "Coach by text"}
                     </Button>
                     <Button
                       type="button"
@@ -3517,7 +3551,7 @@ export default function HomePage() {
                       onClick={() => setCoachingStartMode("voice")}
                       disabled={sessionActive}
                     >
-                      Coaching by voice
+                      {french ? "Coaching à l’oral" : "Coaching by voice"}
                     </Button>
                   </div>
                   <Button
@@ -3531,10 +3565,10 @@ export default function HomePage() {
                     disabled={!sessionActive && (trialStatus?.sessionsRemaining ?? 0) <= 0}
                   >
                     {sessionActive
-                      ? "End Coaching"
+                      ? (french ? "Terminer le coaching" : "End Coaching")
                       : (trialStatus?.sessionsRemaining ?? 0) <= 0
                       ? "Trial Complete"
-                      : "Start Coaching"}
+                      : (french ? "Démarrer le coaching" : "Start Coaching")}
                   </Button>
                   {sessionActive && coachingStartMode === "voice" ? (
                     <Button
@@ -3620,7 +3654,7 @@ export default function HomePage() {
                     >
                       {message.role === "assistant" ? (
                         <div className="md-content">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{french ? frenchCoachingDisplay(message.content) : message.content}</ReactMarkdown>
                         </div>
                       ) : (
                         <p>{message.content}</p>
@@ -3656,12 +3690,12 @@ export default function HomePage() {
                     value={chatInput}
                     onChange={(event) => setChatInput(event.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder="Type your coaching response here."
+                    placeholder={french ? "Saisissez votre réponse ici." : "Type your coaching response here."}
                     rows={4}
                   />
                 <div className="inline-actions">
                   <Button type="button" onClick={handleChatSend} disabled={isChatting || !sessionActive}>
-                    {isChatting ? "Sending..." : "Send message"}
+                    {isChatting ? (french ? "Envoi…" : "Sending...") : (french ? "Envoyer" : "Send message")}
                   </Button>
                   <Button type="button" variant="outline" onClick={REQUIRE_BETA_LOGIN ? openWelcome : openCover}>
                     {REQUIRE_BETA_LOGIN ? "Log out" : "Back"}
@@ -3813,7 +3847,7 @@ export default function HomePage() {
                       <div className="plan-panel-head">
                         <h3 id="plan-panel-title">Your action plan</h3>
                         <span className={`plan-status${planConfirmed ? " plan-status--ok" : ""}`}>
-                          {planConfirmed ? "Confirmed" : "Check the dates, then confirm"}
+                          {planConfirmed ? (french ? "Confirmé" : "Confirmed") : (french ? "Vérifiez les dates, puis confirmez" : "Check the dates, then confirm")}
                         </span>
                       </div>
                       <ol className="plan-list">
@@ -3909,7 +3943,7 @@ export default function HomePage() {
                       </ol>
                       <div className="inline-actions">
                         <Button type="button" onClick={() => moveDiscussedPlanToHub()}>
-                          {planConfirmed ? "Update Action Hub" : "Move to Action Hub"}
+                          {planConfirmed ? (french ? "Mettre à jour les actions" : "Update Action Hub") : (french ? "Transférer vers le suivi des actions" : "Move to Action Hub")}
                         </Button>
                         <Button
                           type="button"

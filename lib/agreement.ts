@@ -1,3 +1,4 @@
+import { isFrenchPlanAssent } from "./coaching-language";
 import { extractPlanItemsFromPlanText, normalisePlanItems, resolveDueDate, type PlanItem } from "./action-plan";
 
 export const ACTION_HUB_TRANSFER_QUESTION = "Do you want the actions to be transferred to the Action Hub?";
@@ -41,6 +42,7 @@ const splitClauses = (assent: string) =>
 // A reply can accept only the proposal immediately preceding it.
 // Several unqualified yeses in one reply ("I'm happy with that, let's go with that") still agree.
 export function acceptsPlan(reply: string) {
+  if (isFrenchPlanAssent(reply)) return true;
   const assent = courtesyStripped(normalizeReply(reply));
   if (!assent || assent.includes("?")) return false;
   if (NATURAL_ASSENT.test(assent) || PHRASE_ASSENT.test(assent)) return true;
@@ -53,7 +55,7 @@ export function acceptsPlan(reply: string) {
 export function rejectsPlan(reply: string) {
   const normalized = reply.trim().toLowerCase().replace(/’/g, "'");
   if (!normalized || acceptsPlan(normalized)) return false;
-  if (/^(?:no|nah|nope)\b/.test(normalized)) return true;
+  if (/^(?:no|nah|nope|non|pas encore|pas maintenant)\b/.test(normalized)) return true;
   return /\b(?:don't agree|do not agree|not now|decline|reject|skip it|leave it)\b/i.test(normalized);
 }
 
@@ -123,6 +125,9 @@ export function spokenProposal(text: string) {
 
 /** A user-issued instruction, not a question about how transfer works. */
 export function requestsActionTransfer(text: string) {
+  const french = text.trim().toLowerCase().replace(/’/g, "'");
+  if (!/[?]/.test(french) && !/\b(?:non|pas|jamais|si|mais)\b/.test(french)
+    && /^(?:oui[,\s]+)?(?:merci de |veuillez )?(?:transférez|transférer|ajoutez|ajouter|enregistrez|enregistrer)\b[^.!?]{0,100}(?:action hub|espace (?:des )?actions)\b/.test(french)) return true;
   return !/\b(?:don't|do not|not yet|should i|how (?:do|can)|if i|what happens)\b/i.test(text)
     && /\b(?:save|transfer|add|put|send|move)\b[^.!?]{0,100}\baction hub\b/i.test(text);
 }
@@ -181,6 +186,13 @@ const resolvedSpokenDate = (timing: string, today: string, previous: string | nu
 
 /** Structured labels and natural ordinals are both used by the live voice model. */
 export function numberedVoicePlan(text: string, today: string): PlanItem[] {
+  const french = Array.from(text.matchAll(/\b(?:action|étape)\s+([1-6]|un|une|deux|trois|quatre|cinq|six)\s*[:.]?\s*(.+?)\s*,\s*(?:échéance|date limite)\s*:\s*(\d{4}-\d{2}-\d{2})(?=[\s,.!?;]|$)/gi));
+  if (french.length && /(?:échéance|étape|date limite)/i.test(text)) {
+    const items = french
+      .filter((match) => !/\b(?:peut-être|annulez|ignorez|ne pas|sauf si)\b/i.test(match[2]))
+      .map((match) => ({ activity: match[2].trim(), dueDate: resolveDueDate(match[3], today) }));
+    return normalisePlanItems(items, today, { restore: true });
+  }
   const labelled = Array.from(text.matchAll(/\b(?:action|step)\s+(one|two|three|four|five|six|[1-6])\s*[:,.]?\s*/gi));
   const hasPlanFrame = /\b(?:here(?:'s| is) (?:a |the |your )?(?:\w+ ){0,3}plan|(?:our|the|your) action plan)\b/i.test(text)
     || isVoicePlanConfirmationQuestion(text);
@@ -207,10 +219,11 @@ export function numberedVoicePlan(text: string, today: string): PlanItem[] {
 }
 
 export function isVoicePlanConfirmationQuestion(text: string) {
+  if (/(?:confirmez-vous ce plan|(?:ce|le) plan vous convient-il|êtes-vous d’accord avec ce plan)\s*\?/i.test(text.replace(/'/g, "’"))) return true;
   return /\b(?:does (?:this|that|the) (?:action plan |plan )?work for you|are you (?:happy|fine|comfortable) with (?:it|this|that|the plan)|do you (?:agree with|want to confirm) (?:it|this|that|the plan))\b/i.test(text);
 }
 
-const asksVoiceEnd = (text: string) => /\bwould you like to end (?:the )?coaching session now\b/i.test(text);
+const asksVoiceEnd = (text: string) => /(?:\bwould you like to end (?:the )?coaching session now\b|souhaitez-vous terminer (?:la|cette) séance)/i.test(text);
 const stripVoiceFillers = (text: string) => text.trim().replace(/^(?:(?:uh+|um+|erm+|hmm+)[,\s]+)+/i, "");
 const voicePlanAssent = (text: string) =>
   acceptsPlan(text) || /^(?:yes|yeah|yep)[,\s]+(?:it|that|this) (?:does|works)[.!]?$/i.test(stripVoiceFillers(text));

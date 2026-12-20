@@ -1,3 +1,4 @@
+import { measureOperation } from "../../../../lib/server/operations";
 import { NextResponse } from "next/server";
 import { VOICE_TOKEN_LIMITS, requireAccess } from "../../../../lib/server/access";
 
@@ -23,6 +24,10 @@ const getAllowedAgentIds = () => {
 };
 
 export async function GET(request: Request) {
+  return measureOperation("voice", request, () => handleMeasuredRequest(request));
+}
+
+async function handleMeasuredRequest(request: Request) {
   const access = requireAccess(request, VOICE_TOKEN_LIMITS());
   if (!access.ok) {
     return access.response;

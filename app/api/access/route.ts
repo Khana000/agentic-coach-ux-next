@@ -4,6 +4,7 @@ import {
   accessCookieOptions,
   createAccessToken,
   getAccessFromRequest,
+  hasOwnerAccess,
   isAccessConfigured,
   isGateDisabled,
   isValidAccessCode
@@ -15,11 +16,13 @@ export const dynamic = "force-dynamic";
 /** GET: is this browser unlocked? */
 export async function GET(request: Request) {
   const configured = isAccessConfigured();
+  const access = configured ? getAccessFromRequest(request) : null;
   return NextResponse.json({
     configured,
-    authorized: configured && Boolean(getAccessFromRequest(request)),
+    authorized: Boolean(access),
+    owner: hasOwnerAccess(access),
     gateDisabled: isGateDisabled()
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 /** POST { code }: check the access code server-side and issue a signed httpOnly cookie. */
@@ -54,7 +57,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { token, maxAge } = createAccessToken();
+  const { token, maxAge } = createAccessToken(code);
   const response = NextResponse.json({ authorized: true });
   response.cookies.set(ACCESS_COOKIE_NAME, token, accessCookieOptions(maxAge));
   return response;

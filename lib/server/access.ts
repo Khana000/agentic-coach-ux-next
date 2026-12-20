@@ -15,7 +15,7 @@ import { rateLimit, getClientIp } from "./rate-limit";
 
 export const ACCESS_COOKIE_NAME = "ac_access";
 
-type AccessPayload = { sid: string; iat: number; exp: number };
+type AccessPayload = { sid: string; iat: number; exp: number; ownerGrant?: string };
 
 export type AccessResult =
   | { ok: true; sid: string; response?: undefined }
@@ -35,6 +35,10 @@ const getCodes = () =>
 const getPersonalCode = () => process.env.PERSONAL_ACCESS_CODE?.trim() ?? "";
 
 const getSecret = () => process.env.ACCESS_COOKIE_SECRET?.trim() ?? "";
+const configuredOwnerCode = () => {
+  const code = process.env["OWNER_ADMIN_ACCESS_CODE"]?.trim() ?? "";
+  return code.length >= 32 && code !== getPersonalCode() && !getCodes().includes(code) ? code : "";
+};
 
 const getTtlSeconds = () => {
   const hours = Number(process.env.ACCESS_SESSION_TTL_HOURS ?? 12);
@@ -45,7 +49,7 @@ export const isAccessConfigured = () => {
   if (isGateDisabled()) {
     return true;
   }
-  const configured = (getCodes().length > 0 || Boolean(getPersonalCode())) && getSecret().length >= 32;
+  const configured = (getCodes().length > 0 || Boolean(getPersonalCode()) || Boolean(configuredOwnerCode())) && getSecret().length >= 32;
   if (!configured) {
     console.error(
       "[access] Not configured: set BETA_ACCESS_CODES or PERSONAL_ACCESS_CODE, and ACCESS_COOKIE_SECRET (at least 32 characters)."
@@ -70,12 +74,19 @@ export const isValidAccessCode = (candidate: string) => {
     return false;
   }
   const personalCode = getPersonalCode();
-  return (Boolean(personalCode) && safeEqual(personalCode, value)) || getCodes().some((code) => safeEqual(code, value));
+  return verifiedOwnerCode(value) || (Boolean(personalCode) && safeEqual(personalCode, value)) || getCodes().some((code) => safeEqual(code, value));
 };
 
-export const createAccessToken = () => {
+const ownerGrant = (code: string) => sign("owner-operations-v1:" + code);
+const verifiedOwnerCode = (candidate: string) => {
+  const code = configuredOwnerCode();
+  return Boolean(code) && safeEqual(code, candidate.trim());
+};
+
+export const createAccessToken = (candidate = "") => {
   const now = Math.floor(Date.now() / 1000);
   const payload: AccessPayload = { sid: randomUUID(), iat: now, exp: now + getTtlSeconds() };
+  if (verifiedOwnerCode(candidate)) payload.ownerGrant = ownerGrant(configuredOwnerCode());
   const body = base64url(JSON.stringify(payload));
   return { token: `${body}.${sign(body)}`, maxAge: getTtlSeconds() };
 };
@@ -104,7 +115,7 @@ const readCookie = (request: Request, name: string) => {
   for (const part of header.split(";")) {
     const [key, ...rest] = part.trim().split("=");
     if (key === name) {
-      return decodeURIComponent(rest.join("="));
+      try { return decodeURIComponent(rest.join("=")); } catch { return null; }
     }
   }
   return null;
@@ -116,6 +127,15 @@ export const getAccessFromRequest = (request: Request): AccessPayload | null => 
   }
   return verifyAccessToken(readCookie(request, ACCESS_COOKIE_NAME));
 };
+
+export const hasOwnerAccess = (access: AccessPayload | null) => {
+  const code = configuredOwnerCode();
+  return Boolean(code && access?.ownerGrant && typeof access.ownerGrant === "string" &&
+    safeEqual(ownerGrant(code), access.ownerGrant));
+};
+
+export const isOwnerRequest = (request: Request) => hasOwnerAccess(getAccessFromRequest(request));
+export const ownerOperationsConfigured = () => Boolean(configuredOwnerCode() && getSecret().length >= 32);
 
 export const accessCookieOptions = (maxAge: number) => ({
   httpOnly: true,

@@ -1,3 +1,4 @@
+import { measureOperation } from "../../../../lib/server/operations";
 import { NextResponse } from "next/server";
 import { ACTION_STORAGE_ERROR, parseActionStatusPatch } from "../../../../lib/action-record";
 import { DELIVERY_LIMITS, requireAccess } from "../../../../lib/server/access";
@@ -77,6 +78,10 @@ export async function PATCH(request: Request, { params }: { params: { id: string
 
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
+  return measureOperation("calendar", request, () => sendActionInvite(request, params));
+}
+
+async function sendActionInvite(request: Request, params: { id: string }) {
   const access = requireAccess(request, DELIVERY_LIMITS());
   if (!access.ok) return access.response;
   const parsed = await readJsonBody(request);

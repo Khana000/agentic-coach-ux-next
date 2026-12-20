@@ -1,3 +1,4 @@
+import { measureOperation } from "../../../lib/server/operations";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 import { agreedActionsFromSession, ACTION_STORAGE_ERROR } from "../../../lib/action-record";
@@ -53,6 +54,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  return measureOperation("sessions", request, () => handleMeasuredRequest(request));
+}
+
+async function handleMeasuredRequest(request: Request) {
   const access = requireAccess(request);
   if (!access.ok) {
     return access.response;
