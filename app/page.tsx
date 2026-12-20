@@ -2689,18 +2689,21 @@ export default function HomePage() {
   // Fix #2: the server must unlock this browser (signed httpOnly cookie) before the coaching screen opens.
   const [accessConfigured, setAccessConfigured] = useState(true);
   const [ownerAccess, setOwnerAccess] = useState(false);
+  const [testerName, setTesterName] = useState("");
   useEffect(() => {
     let active = true;
     void fetch("/api/access", { cache: "no-store" })
       .then((response) => response.ok ? response.json() : null)
-      .then((data) => { if (active) setOwnerAccess(data?.owner === true); })
+      .then((data) => { if (active) { setOwnerAccess(data?.owner === true); setTesterName(typeof data?.testerName === "string" ? data.testerName : ""); } })
       .catch(() => { if (active) setOwnerAccess(false); });
     return () => { active = false; };
   }, [screen]);
   const openWelcome = async () => {
+    let namedTester: string | undefined;
     try {
       const response = await fetch("/api/access", { cache: "no-store" });
-      const data = (await response.json()) as { configured?: boolean; authorized?: boolean; owner?: boolean };
+      const data = (await response.json()) as { configured?: boolean; authorized?: boolean; owner?: boolean; testerName?: string };
+      namedTester = data?.testerName || undefined;
       setOwnerAccess(data?.owner === true);
       if (!data?.authorized) {
         setAccessConfigured(data?.configured !== false);
@@ -2714,10 +2717,11 @@ export default function HomePage() {
       setScreen("access");
       return;
     }
-    openWelcomeUnlocked();
+    openWelcomeUnlocked(namedTester);
   };
 
-  const openWelcomeUnlocked = () => {
+  const openWelcomeUnlocked = (namedTester?: string) => {
+    setTesterName(namedTester || "");
     if (coachingStartModeRef.current === "voice" || voiceChannelStatus !== "disconnected") {
       void stopVoiceSession();
     }
@@ -2761,7 +2765,7 @@ export default function HomePage() {
   };
 
   const getResolvedRecipientName = () =>
-    deliveryName.trim() || authenticatedBetaUsername || resolveAllowedBetaUsername(username) || "Coachee";
+    deliveryName.trim() || testerName || authenticatedBetaUsername || resolveAllowedBetaUsername(username) || "Coachee";
 
   const upsertReminder = (actionText: string, dueAtIso: string, toEmail: string) => {
     const existing = remindersRef.current.find((item) => item.action === actionText);
@@ -3494,7 +3498,7 @@ export default function HomePage() {
 
         {screen === "session" ? (
           <section className="session-grid">
-            <div className="studio-heading"><div><span className="future-eyebrow">A LITTLE SPACE. A NEW PERSPECTIVE.</span><h1>Your next chapter <em>starts here.</em></h1></div><p>Pause. Reflect. Move forward.</p></div>
+            <div className="studio-heading"><div><span className="future-eyebrow">A LITTLE SPACE. A NEW PERSPECTIVE.</span><h1>Your next chapter <em>starts here.</em></h1></div><p>{testerName ? "Testing as " + testerName : "Pause. Reflect. Move forward."}</p></div>
             <Card className="session-dialogue">
               <CardHeader>
                 <div className="coach-intro">

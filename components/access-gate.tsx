@@ -8,7 +8,7 @@ import { Label } from "./ui/label";
 
 type AccessGateProps = {
   configured: boolean;
-  onUnlocked: () => void;
+  onUnlocked: (testerName?: string) => void;
   onBack: () => void;
 };
 
@@ -32,13 +32,13 @@ export function AccessGate({ configured, onUnlocked, onBack }: AccessGateProps) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: code.trim() })
       });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = (await response.json().catch(() => ({}))) as { error?: string; testerName?: string };
       if (!response.ok) {
         setError(data?.error ?? "We couldn't check that code. Please try again.");
         return;
       }
       setCode("");
-      onUnlocked();
+      onUnlocked(typeof data?.testerName === "string" ? data.testerName : undefined);
     } catch {
       setError("We couldn't reach the server. Check your connection and try again.");
     } finally {
