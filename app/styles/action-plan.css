@@ -14,6 +14,15 @@
 .plan-item-date--missing{color:#f3dfa2}
 .plan-item-actions{align-items:center;flex-wrap:wrap}
 .plan-link{font-size:11px;color:#b5efda;text-decoration:underline;text-underline-offset:3px}
+.plan-move{display:grid;gap:8px;padding:12px;border:1px solid #3b5a55;border-radius:14px;background:#102822;min-width:0}
+.plan-move h3{margin:0;font-size:14px;font-weight:500;color:#e5f3ee}
+.plan-move p,.plan-move li{margin:0;font-size:12px;line-height:1.45;color:#d5ebe3;overflow-wrap:anywhere}
+.plan-move ol{margin:0;padding-left:18px;display:grid;gap:4px}
+.plan-move .ui-button{justify-self:start;max-width:100%}
+.session-sidebar .action-hub-item{grid-template-columns:minmax(0,1fr)}
+.session-sidebar .action-hub-menu{min-width:0;justify-items:stretch}
+.session-sidebar .action-hub-item .field,.session-sidebar .action-editor{min-width:0}
+.session-sidebar .action-editor input,.session-sidebar .action-editor button{max-width:100%}
 /* The Action Hub card clips overflow. On a 1024px window the plan's min-content was wider
    than the card, so the right border was cut off. Shrink the panel to the card, and stack the
    date, time and length once the panel is too narrow for three controls side by side. */

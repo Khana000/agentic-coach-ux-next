@@ -38,7 +38,7 @@ export function ScheduleEditor({
     }
   };
   return (
-    <details className="action-editor" onChange={() => setNotice("")}>
+    <details className="action-editor" open onChange={() => setNotice("")}>
       <summary>Edit schedule</summary>
       <form
         className="form-grid"

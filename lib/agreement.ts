@@ -1,4 +1,4 @@
-import { normalisePlanItems, resolveDueDate, type PlanItem } from "./action-plan";
+import { extractPlanItemsFromPlanText, normalisePlanItems, resolveDueDate, type PlanItem } from "./action-plan";
 
 // A reply can accept only the proposal immediately preceding it.
 export function acceptsPlan(reply: string) {
@@ -12,9 +12,17 @@ export function acceptsPlan(reply: string) {
   // entire answer anchored so conditional approval or requested changes cannot pass.
   const assent = answer.replace(/[.!]?\s+(?:thank you|thanks)$/, "").replace(/[.!]+$/, "");
   if (/^(?:(?:yes|yeah|yep|okay|ok|sure)[, ]+)?(?:that|this|it) (?:would be|sounds|is) (?:really |very )?(?:good|great|helpful|fine|perfect)$/.test(assent)) return true;
-  return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) fine with (?:it|that|this|the plan)|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
-    answer,
+  return /^(?:(?:yes|yeah|yep|ok|okay|sure)[, ]+)?(?:yes|yeah|yep|ok|okay|fine|please|i agree|agreed|approved?|confirm(?:ed)?|i confirm|sounds (?:good|fine)|looks good|go ahead|let's do it|that works(?: for me)?|works for me|that's fine|i(?:'m| am) (?:fine|happy) with (?:it|that|this|the plan)|let's go with (?:it|that|this|the plan)|(?:that|this) sounds like a good plan|i'll do (?:it|that)|(?:i )?agree to (?:this|the) plan)(?:,? (?:please|thanks|thank you))?$/.test(
+    assent,
   );
+}
+
+/** A direct no to the proposal. Conditional wording is not a rejection and not an acceptance. */
+export function rejectsPlan(reply: string) {
+  const normalized = reply.trim().toLowerCase().replace(/’/g, "'");
+  if (!normalized || acceptsPlan(normalized)) return false;
+  if (/^(?:no|nah|nope)\b/.test(normalized)) return true;
+  return /\b(?:don't agree|do not agree|not now|decline|reject|skip it|leave it)\b/i.test(normalized);
 }
 
 export function statedCommitments(messages: { role: string; content: string }[]) {
@@ -114,7 +122,7 @@ export function numberedVoicePlan(text: string, today: string): PlanItem[] {
   const hasPlanFrame = /\b(?:here(?:'s| is) (?:a |the |your )?(?:\w+ ){0,3}plan|(?:our|the|your) action plan)\b/i.test(text)
     || isVoicePlanConfirmationQuestion(text);
   const ordinal = hasPlanFrame
-    ? Array.from(text.matchAll(/\b(?:first|second|third|fourth|fifth|sixth|finally)[,:]?\s+(?:you (?:will|can|could|should)|you['’]ll)\s+/gi))
+    ? Array.from(text.matchAll(/\b(?:first|second|third|fourth|fifth|sixth|finally)[,:]?\s+(?:(?:you (?:will|can|could|should)|you['’]ll)\s+)?/gi))
     : [];
   const markers = labelled.length ? labelled : ordinal.length >= 2 ? ordinal : [];
   const items: Array<{activity: string; dueDate: string | null}> = [];
@@ -144,6 +152,57 @@ const stripVoiceFillers = (text: string) => text.trim().replace(/^(?:(?:uh+|um+|
 const voicePlanAssent = (text: string) =>
   acceptsPlan(text) || /^(?:yes|yeah|yep)[,\s]+(?:it|that|this) (?:does|works)[.!]?$/i.test(stripVoiceFillers(text));
 
+/** Agreement that can move a discussed plan into Action Hub. Still a whole-reply match. */
+export function acceptsDiscussedPlan(reply: string) {
+  return voicePlanAssent(reply);
+}
+
+const planFromCoachText = (content: string, today: string): PlanItem[] => {
+  const withoutEnd = content.replace(/\bwould you like to end (?:the )?coaching session now\??/gi, " ");
+  const markdown = extractPlanItemsFromPlanText(withoutEnd, today);
+  if (markdown.length) return markdown;
+  return numberedVoicePlan(withoutEnd, today);
+};
+
+const assistantRuns = (messages: readonly { role: string; content: string }[]) => {
+  const runs: Array<{ end: number; content: string }> = [];
+  let index = 0;
+  while (index < messages.length) {
+    if (messages[index].role !== "assistant") {
+      index += 1;
+      continue;
+    }
+    const parts: string[] = [];
+    while (index < messages.length && messages[index].role === "assistant") {
+      const content = messages[index].content.trim();
+      if (content) parts.push(content);
+      index += 1;
+    }
+    if (parts.length) runs.push({ end: index - 1, content: parts.join("\n") });
+  }
+  return runs;
+};
+
+/**
+ * The Focus Plan the coachee can see, including when they have moved on without a
+ * magic phrase. Empty after a direct rejection. The First Step and safety text are not actions.
+ */
+export function displayedDiscussedPlan(
+  messages: readonly { role: string; content: string }[],
+  today: string
+): PlanItem[] {
+  const runs = assistantRuns(messages);
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    const run = runs[index];
+    const items = planFromCoachText(run.content, today);
+    if (!items.length) continue;
+    const next = messages[run.end + 1];
+    if (next?.role === "user" && rejectsPlan(next.content)) return [];
+    return items;
+  }
+  return [];
+}
+
 /** Replay only explicit consent to a bounded assistant proposal. The same rules recover older saves. */
 export function acceptedVoicePlan(
   messages: readonly { role: string; content: string }[],
@@ -152,23 +211,38 @@ export function acceptedVoicePlan(
 ): PlanItem[] {
   let pending: PlanItem[] = [];
   let accepted: PlanItem[] = [];
+  let assistantBuffer: string[] = [];
+
+  const flushAssistant = () => {
+    if (!assistantBuffer.length) return;
+    const content = assistantBuffer.join("\n");
+    assistantBuffer = [];
+    // An end question with no assent since the proposal closes it. A later "yes"
+    // ends the session and must not approve the plan.
+    if (asksVoiceEnd(content)) {
+      pending = [];
+      return;
+    }
+    const items = planFromCoachText(content, today);
+    if (items.length) pending = items;
+    else if (!isVoicePlanConfirmationQuestion(content)) pending = [];
+  };
+
   for (let i = 0; i < messages.length; i++) {
-    const {role,content} = messages[i];
+    const { role, content } = messages[i];
     if (role === "assistant") {
-      if (asksVoiceEnd(content)) {
-        pending = [];
-        continue;
-      }
-      const items = numberedVoicePlan(content, today);
-      if (items.length) pending = normalisePlanItems([...pending, ...items], today, { restore: true });
-      else if (!isVoicePlanConfirmationQuestion(content)) pending = [];
-    } else if (role === "user") {
+      assistantBuffer.push(content);
+      continue;
+    }
+    flushAssistant();
+    if (role === "user") {
       if (pending.length && voicePlanAssent(content)) {
         if (!latestOnly || i === messages.length - 1) accepted = pending;
       }
       pending = [];
     }
   }
+  flushAssistant();
   return accepted;
 }
 

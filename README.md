@@ -7,7 +7,7 @@ Use the UAT preview with headphones. With consent, expand **UAT recording** befo
 ## Action Hub
 
 1. Ask for a plan and end without accepting. Check that the proposal is absent from **Your actions**.
-2. Start another session. Confirm a plan explicitly with **Confirm plan** or an immediate affirmative reply. End coaching and check **Action Hub → Your actions**. Direct spoken commitments use English phrase matching, so review the saved list after complex conversations.
+2. Start another session. Agree to the discussed plan in the conversation, or press **Move to Action Hub**. The actions appear under **Your actions** with a date, UK time and reminder email, and you can send a calendar invite from there. Ending the session without agreeing leaves **Your actions** unchanged; the move button stays available. Direct spoken commitments use English phrase matching, so review the saved list after complex conversations.
 3. Choose **Edit schedule** and save a date, optional UK time (default 09:00), and optional reminder email. Reload and check persistence. A due reminder is shown while the hub is open. Mark done to stop reminders. Clearing the email stops future sends but does not cancel a calendar event already delivered.
 
 Actions use the existing signed access session identity. A new access cookie creates a different scope. Session history is a snapshot. Use the saved action editor for later schedule changes.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { acceptsPlan as isPlanApprovedMessage, acceptedVoicePlan, dateRequestActions, isVoiceEndApproval, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
+import { acceptsDiscussedPlan as isPlanApprovedMessage, acceptedVoicePlan, dateRequestActions, displayedDiscussedPlan, isVoiceEndApproval, isVoicePlanConfirmationQuestion, rejectsPlan, requestsActionTransfer, spokenProposal, statedCommitments, transferDueDates } from "../lib/agreement";
 import { dueReminder, londonClock } from "../lib/action-record";
 import { londonStart, resolveDueDate } from "../lib/action-plan";
 import { useUatRecorder } from "../components/uat-recorder";
@@ -674,22 +674,7 @@ const parseActionDueDateInput = (raw: string) => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
-const isPlanRejectedMessage = (text: string) => {
-  const normalized = text.trim().toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-
-  if (isPlanApprovedMessage(normalized)) {
-    return false;
-  }
-
-  if (/^(no|nah|nope)\b/.test(normalized)) {
-    return true;
-  }
-
-  return /\b(don't agree|do not agree|not now|decline|reject|skip it|leave it)\b/i.test(normalized);
-};
+const isPlanRejectedMessage = (text: string) => rejectsPlan(text);
 
 const hasPlanTransferSignal = (text: string, itemCount: number) =>
   PLAN_OUTPUT_PATTERN.test(text) || /does this action plan work for you\??/i.test(text) || itemCount >= 1 && PLAN_TRANSFER_SIGNAL_PATTERN.test(text);
@@ -786,7 +771,7 @@ function ActionProgress({
       ) : null}
       {notice ? <p className="info">{notice}</p> : null}
       {!error && actions.length === 0 ? (
-        <p className="info">No saved actions yet. Agreed actions are kept here after a session is saved.</p>
+        <p className="info">No saved actions yet. Move a discussed plan here to add a date and email.</p>
       ) : null}
       {groups.length > 0 ? (
         <div className="action-progress-list">
@@ -1023,9 +1008,9 @@ export default function HomePage() {
       tone: undated ? "error" : "success",
       text: undated
         ? `Plan confirmed. ${undated} action${undated === 1 ? " still needs" : "s still need"} a date before it can go in your calendar.`
-        : "Plan confirmed. Add the actions to your calendar below."
+        : "Plan moved to Action Hub. Add a date and email on each action."
     });
-    setStatusMessage("Action plan confirmed in the Action Hub, with dates. Add it to your calendar from there.");
+    setStatusMessage("Action plan moved to Action Hub. Add a date and email on each action.");
     return true;
   };
 
@@ -1091,10 +1076,85 @@ export default function HomePage() {
 
   const actionTransferRef = useRef<{ epoch: number; id: string; pending?: Promise<void> } | null>(null);
 
-  const transferVoiceActions = (request: string) => {
+  const coachingMessages = () => chatMessagesRef.current.filter((message) => !isSafetyReplyMessage(message));
+
+  const discussedPlanItems = () => {
+    const today = londonToday();
+    const draft = planDraftRef.current?.filter((item) => item.activity.trim().length > 0) ?? [];
+    if (draft.length) return draft.slice(0, 6);
+    return displayedDiscussedPlan(coachingMessages(), today).slice(0, 6);
+  };
+
+  // Puts the discussed Focus Plan into Action Hub immediately, then saves the same items
+  // so each one can take a date, reminder email and calendar invite.
+  const moveDiscussedPlanToHub = (source?: PlanItem[]) => {
+    const today = londonToday();
+    const seed = (source?.length ? source : discussedPlanItems())
+      .map((item) => ({ ...item, activity: item.activity.replace(/\s+/g, " ").trim() }))
+      .filter((item) => item.activity.length > 0)
+      .slice(0, 6);
+    if (!seed.length) {
+      setActionsNotice("I didn't find a discussed action plan to move. Ask for a plan, then try again.");
+      return;
+    }
     const current = sessionEpochRef.current;
     let transfer = actionTransferRef.current;
     if (transfer?.epoch === current && transfer.pending) return;
+    setPlanDraft(normalisePlanItems(seed, today, { restore: true }));
+    if (!confirmStructuredPlan()) return;
+
+    const plan = planDraftRef.current ?? seed;
+    const actions = plan.map((item) => item.activity);
+    const dates: Record<string, string> = { ...actionDueDatesRef.current };
+    plan.forEach((item) => {
+      if (item.dueDate) dates[item.activity] = item.dueDate;
+    });
+    actionDueDatesRef.current = dates;
+    if (!transfer || transfer.epoch !== current) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      transfer = { epoch: current, id };
+      actionTransferRef.current = transfer;
+    }
+    const activeTransfer = transfer;
+    setActionsNotice("Moving the discussed plan to Action Hub…");
+    activeTransfer.pending = (async () => {
+      try {
+        const response = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            clientSessionId: activeTransfer.id,
+            transferActionsOnly: true,
+            messages: chatMessagesRef.current,
+            plan: normalisePlanItems(plan, today, { restore: true }),
+            planConfirmed: true,
+            actionHubItems: actions,
+            actionDueDates: dates
+          })
+        });
+        const data = await response.json();
+        const saved = Array.isArray(data.actions)
+          ? data.actions.map(parseTrackedAction).filter((item: TrackedAction | null): item is TrackedAction => item !== null)
+          : [];
+        if (!response.ok || saved.length !== actions.length) throw new Error("Action transfer incomplete");
+        if (sessionEpochRef.current !== current) return;
+        const summary = saved.map(({ title, dueAt }) => (dueAt ? `${title} (due ${formatDueDate(dueAt)})` : title)).join("; ");
+        setActionsNotice(`Moved to Action Hub: ${summary}. Add a date and email on each action.`);
+        const kept = trackedActionsRef.current.filter((item) => !saved.some((row) => row.id === item.id));
+        setTrackedActions([...saved, ...kept]);
+        void loadTrackedActions();
+      } catch {
+        if (sessionEpochRef.current === current) {
+          setActionsNotice("The plan is in Action Hub on this page. Saving it failed, so add dates and email here or try Move to Action Hub again.");
+        }
+      } finally {
+        activeTransfer.pending = undefined;
+      }
+    })();
+  };
+
+  const transferVoiceActions = (request: string) => {
+    const today = londonToday();
     const draft = planDraftRef.current;
     const hub = actionHubItemsRef.current;
     const pending = pendingPlanItemsRef.current;
@@ -1111,7 +1171,8 @@ export default function HomePage() {
     const spokenRecap = dateRequestActions(lastCoachTurn?.content ?? "");
     const datesFromRequest = transferDueDates(request, spokenRecap.length, londonToday());
     const datedSpokenRecap = spokenRecap.length > 0 && datesFromRequest.every(Boolean) ? spokenRecap : null;
-    const actions = normalizeActionItems(draft?.length ? draft.map(({ activity }) => activity)
+    const displayed = discussedPlanItems();
+    const actions = normalizeActionItems(displayed.length ? displayed.map(({ activity }) => activity)
       : hub.length ? hub
       : pending.length ? pending
       : datedSpokenRecap ?? pastAssistantPlan ?? statedCommitments(chatMessagesRef.current)).slice(0, 6);
@@ -1119,56 +1180,13 @@ export default function HomePage() {
       setActionsNotice("I didn't find a clear plan to transfer. Review or create an action plan, then try again.");
       return;
     }
-
-    const today = londonToday();
     const explicit = transferDueDates(request, actions.length, today);
-    const dates: Record<string, string> = { ...actionDueDatesRef.current };
     const plan = actions.map((activity, index) => {
-      const existing = draft?.find((item) => item.activity.trim() === activity);
-      const dueDate = explicit[index] ?? existing?.dueDate ?? dates[activity] ?? resolveDueDate(activity, today);
-      if (dueDate) dates[activity] = dueDate;
+      const existing = displayed.find((item) => item.activity.trim() === activity) ?? draft?.find((item) => item.activity.trim() === activity);
+      const dueDate = explicit[index] ?? existing?.dueDate ?? actionDueDatesRef.current[activity] ?? resolveDueDate(activity, today);
       return { ...existing, activity, dueDate };
     });
-    if (!transfer || transfer.epoch !== current) {
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      transfer = { epoch: current, id };
-      actionTransferRef.current = transfer;
-    }
-    const activeTransfer = transfer;
-    setActionsNotice("Transferring your agreed actions…");
-    // Store only known actions immediately; the full session is saved when coaching ends.
-    activeTransfer.pending = (async () => {
-      try {
-        const response = await fetch("/api/sessions", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            clientSessionId: activeTransfer.id, transferActionsOnly: true,
-            messages: chatMessagesRef.current,
-            plan: normalisePlanItems(plan, today, { restore: true }),
-            planConfirmed: true, actionHubItems: actions, actionDueDates: dates
-          })
-        });
-        const data = await response.json();
-        const saved = Array.isArray(data.actions) ? data.actions.map(parseTrackedAction).filter((item: TrackedAction | null) => item !== null) as TrackedAction[] : [];
-        if (!response.ok || saved.length !== actions.length) throw new Error("Action transfer incomplete");
-        if (sessionEpochRef.current !== current) return;
-        finalizeActionPlan(actions, `structured:${buildActionPlanSignature(actions)}`);
-        setActionDueDates(dates);
-        actionDueDatesRef.current = dates;
-        setPlanDraft(normalisePlanItems(plan, today, { restore: true }));
-        setPlanConfirmed(true);
-        const summary = saved.map(({ title, dueAt }) => dueAt ? `${title} (due ${formatDueDate(dueAt)})` : title).join("; ");
-        setActionsNotice(`Saved to Action Hub: ${summary}.`);
-        void loadTrackedActions();
-      } catch {
-        if (sessionEpochRef.current === current) {
-          setActionsNotice("Couldn't verify that your actions saved. Try the transfer again, or confirm the plan before ending.");
-        }
-      } finally {
-        activeTransfer.pending = undefined;
-      }
-    })();
+    moveDiscussedPlanToHub(normalisePlanItems(plan, today, { restore: true }));
   };
 
   const elevenConversation = useConversation({
@@ -1279,11 +1297,7 @@ export default function HomePage() {
           { role: "user", content: rawMessage }], londonToday(), true) : [];
       if (proposed.length) {
         appendLiveMessage("user", rawMessage);
-        setPlanDraft(proposed);
-        if (confirmStructuredPlan()) {
-          setStatusMessage("Plan agreed. Your actions will save when you end coaching.");
-          setActionsNotice("Plan agreed. Action Hub will confirm once the actions are saved.");
-        }
+        moveDiscussedPlanToHub(proposed);
         return;
       }
 
@@ -1642,6 +1656,25 @@ export default function HomePage() {
     if (lastMessage?.role !== "assistant" || isSafetyReplyMessage(lastMessage)) {
       return;
     }
+    const safeMessages = chatMessages.filter((message) => !isSafetyReplyMessage(message));
+    const displayed = displayedDiscussedPlan(safeMessages, londonToday());
+    if (displayed.length) {
+      const signature = buildActionPlanSignature(displayed.map((item) => item.activity));
+      const current = planDraftRef.current;
+      const currentSignature = current?.length ? buildActionPlanSignature(current.map((item) => item.activity)) : "";
+      // The chat API's structured plan for this turn already has the dates to keep.
+      const serverPlanThisTurn = proposalTurn.current === chatMessages.length && currentSignature.length > 0;
+      if (!serverPlanThisTurn && signature && signature !== currentSignature && signature !== appliedPlanSignatureRef.current) {
+        setPlanDraft(displayed);
+        setPlanConfirmed(false);
+        setPlanFeedback(null);
+        setExecutionToolsEnabled(true);
+        setStatusMessage("Action plan discussed. Move it to Action Hub to add dates and send an email.");
+        setErrorMessage("");
+      }
+      return;
+    }
+
     // A structured plan from the server takes precedence over reading plan bullets from the text.
     if (planDraftRef.current?.length) {
       return;
@@ -1673,10 +1706,13 @@ export default function HomePage() {
     pendingPlanSignatureRef.current = signature;
     pendingPlanItemsRef.current = planItemsFromMessage;
     pendingPlanAssistantIndexRef.current = chatMessages.length - 1;
+    setPlanDraft(normalisePlanItems(planItemsFromMessage.map((activity) => ({ activity })), londonToday()));
+    setPlanConfirmed(false);
+    setPlanFeedback(null);
     setExecutionToolsEnabled(true);
 
     setStatusMessage(
-      "Action plan ready. If the coachee says yes/okay/fine, it will transfer automatically to Action Hub."
+      "Action plan discussed. Move it to Action Hub to add dates and send an email."
     );
     setErrorMessage("");
   // Only a new assistant turn should propose a plan.
@@ -1689,12 +1725,32 @@ export default function HomePage() {
       return;
     }
 
-    // "Yes / that works" after a structured plan confirms it (with its dates) into the Action Hub.
+    const reply = lastMessage.content.trim();
+    const previous = chatMessages[chatMessages.length - 2];
+    const safeBefore = chatMessages.slice(0, -1).filter((message) => !isSafetyReplyMessage(message));
+    const discussed = displayedDiscussedPlan(safeBefore, londonToday());
+    const previousIsProposal = Boolean(
+      previous?.role === "assistant" &&
+      !END_SESSION_PROMPT_PATTERN.test(previous.content) &&
+      (displayedDiscussedPlan([previous], londonToday()).length > 0 ||
+        isVoicePlanConfirmationQuestion(previous.content) ||
+        /does this action plan work for you/i.test(previous.content) ||
+        proposalTurn.current === chatMessages.length - 1 ||
+        pendingPlanAssistantIndexRef.current === chatMessages.length - 2)
+    );
+    if (previousIsProposal && reply && isPlanRejectedMessage(reply) && !planConfirmedRef.current) {
+      setPlanDraft(null);
+      clearPendingActionPlan();
+      setStatusMessage("That plan stays out of Action Hub.");
+      return;
+    }
+    // Agreement has to answer the plan itself. A later "yes" to ending the session does not count.
+    if ((planDraftRef.current?.length || discussed.length) && previousIsProposal && reply && !isPlanRejectedMessage(reply) && isPlanApprovedMessage(reply) && !planConfirmedRef.current) {
+      moveDiscussedPlanToHub(planDraftRef.current?.length ? undefined : discussed);
+      return;
+    }
+
     if (planDraftRef.current?.length) {
-      const reply = lastMessage.content.trim();
-      if (proposalTurn.current === chatMessages.length - 1 && !planConfirmedRef.current && reply && !isPlanRejectedMessage(reply) && isPlanApprovedMessage(reply)) {
-        confirmStructuredPlan();
-      }
       return;
     }
 
@@ -3719,6 +3775,23 @@ export default function HomePage() {
                   <CardDescription>Agreed actions are saved when your session ends. Times are UK local time.</CardDescription>
                 </CardHeader>
                 <CardContent className="form-grid">
+                    {planDraft && planDraft.length > 0 && !planConfirmed ? (
+                      <section className="plan-move" aria-labelledby="plan-move-title" data-testid="move-discussed-plan">
+                        <h3 id="plan-move-title">Discussed action plan</h3>
+                        <p>These actions are not in Action Hub yet. Move them to add a date and send an email or calendar invite for each one.</p>
+                        <ol>
+                          {planDraft.map((item) => (
+                            <li key={item.id || item.activity}>
+                              {item.activity}
+                              {item.dueDate ? ` — due ${formatDueDate(item.dueDate)}` : ""}
+                            </li>
+                          ))}
+                        </ol>
+                        <Button type="button" data-testid="move-to-action-hub" onClick={() => moveDiscussedPlanToHub()}>
+                          Move to Action Hub
+                        </Button>
+                      </section>
+                    ) : null}
                     <ActionProgress
                       onSchedule={patchActionStatus}
                       actions={trackedActions}
@@ -3827,8 +3900,8 @@ export default function HomePage() {
                         })}
                       </ol>
                       <div className="inline-actions">
-                        <Button type="button" onClick={() => confirmStructuredPlan()}>
-                          {planConfirmed ? "Update Action Hub" : "Confirm plan"}
+                        <Button type="button" onClick={() => moveDiscussedPlanToHub()}>
+                          {planConfirmed ? "Update Action Hub" : "Move to Action Hub"}
                         </Button>
                         <Button
                           type="button"
@@ -3849,19 +3922,15 @@ export default function HomePage() {
                       </p>
                     </section>
                   ) : null}
-                  {!sessionActive || (planDraft && planDraft.length > 0 && !planConfirmed) ? null : !executionToolsEnabled ? (
+                  {actionHubItems.length === 0 ? (
+                    planDraft && planDraft.length > 0 && !planConfirmed ? null : (
                     <>
                       <p className="info">
-                        Your action plan will appear here. Ask your coach for one, or choose “Create action plan” under Session actions.
+                        No actions in Action Hub yet. Move the discussed plan, or agree to it in the conversation,
+                        and each action will show here with a date and email.
                       </p>
                     </>
-                  ) : actionHubItems.length === 0 ? (
-                    <>
-                      <p className="info">
-                        No actions in Action Hub yet. Confirm the proposed plan (for example: yes / okay / fine)
-                        and it will transfer here automatically.
-                      </p>
-                    </>
+                    )
                   ) : (
                     <>
                       <div className="field">
@@ -3877,7 +3946,6 @@ export default function HomePage() {
                           A calendar invite includes its own reminder: 30 minutes before, or 9:00 the day before an all-day action. Sent invites also appear in Reminder Center.
                         </p>
                       </div>
-                      {planDraft?.length ? null : (
                       <div className="action-hub-list">
                         {actionHubItems.map((item, index) => (
                           <div key={item} className="action-hub-item">
@@ -3937,7 +4005,6 @@ export default function HomePage() {
                           </div>
                         ))}
                       </div>
-                      )}
                       <div className="field">
                         <Label htmlFor="delivery-name">Recipient name (optional)</Label>
                         <Input
@@ -3947,8 +4014,6 @@ export default function HomePage() {
                           placeholder="Coachee name"
                         />
                       </div>
-                      {planDraft?.length ? null : (
-                      <>
                       <div className="field">
                         <Label htmlFor="calendar-action">Action for calendar invite</Label>
                         <Select
@@ -3972,8 +4037,6 @@ export default function HomePage() {
                           onChange={(event) => setCalendarStartLocal(event.target.value)}
                         />
                       </div>
-                      </>
-                      )}
                       <div className="inline-actions">
                         <Button
                           type="button"
