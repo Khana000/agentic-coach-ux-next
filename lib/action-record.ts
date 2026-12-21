@@ -17,6 +17,8 @@ export type TrackedAction = {
   status: ActionStatus;
   completedAt: string | null;
   dueAt: string | null;
+  reminderEmail?: string | null;
+  reminderAt?: string | null;
 };
 
 export type AgreedAction = {
@@ -85,6 +87,8 @@ export const draftsFromAgreed = (items: AgreedAction[]): ActionDraft[] =>
 export type ActionPatch = {
   status?: ActionStatus;
   dueAt?: string | null;
+  reminderEmail?: string | null;
+  reminderAt?: string | null;
 };
 
 export const parseActionPatch = (
@@ -104,8 +108,20 @@ export const parseActionPatch = (
     }
     patch.dueAt = body.dueAt === null ? null : String(body.dueAt);
   }
-  if (patch.status === undefined && patch.dueAt === undefined) {
-    return { ok: false, error: "Provide status or dueAt to update.", status: 400 };
+  if (body.reminderEmail !== undefined) {
+    if (body.reminderEmail !== null && (typeof body.reminderEmail !== "string" || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.reminderEmail.trim()))) {
+      return { ok: false, error: "Reminder email must be a valid email address or null.", status: 400 };
+    }
+    patch.reminderEmail = body.reminderEmail === null ? null : body.reminderEmail.trim().toLowerCase();
+  }
+  if (body.reminderAt !== undefined) {
+    if (body.reminderAt !== null && (typeof body.reminderAt !== "string" || Number.isNaN(Date.parse(body.reminderAt)))) {
+      return { ok: false, error: "Reminder time must be a valid ISO date-time or null.", status: 400 };
+    }
+    patch.reminderAt = body.reminderAt === null ? null : new Date(body.reminderAt).toISOString();
+  }
+  if (patch.status === undefined && patch.dueAt === undefined && patch.reminderEmail === undefined && patch.reminderAt === undefined) {
+    return { ok: false, error: "Provide status, dueAt or reminder settings to update.", status: 400 };
   }
   return { ok: true, patch };
 };
