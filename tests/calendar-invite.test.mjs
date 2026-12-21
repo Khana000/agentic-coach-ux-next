@@ -7,6 +7,7 @@ import { buildPlanIcs } from "../lib/action-plan.ts";
 import { buildCalendarInviteDelivery, parseMailbox, validateInviteWindow } from "../lib/server/calendar-invite-message.ts";
 import { prepareCalendarInvite } from "../lib/server/prepare-calendar-invite.ts";
 import { prepareActionPlanEmail } from "../lib/server/prepare-action-plan-email.ts";
+import { beginDelivery, completeDelivery, failDelivery, __resetDeliveryIdempotencyForTests } from "../lib/server/delivery-idempotency.ts";
 
 process.env.NODE_ENV = "test";
 process.env.RESEND_API_KEY = "re_test_not_a_real_key";
@@ -222,5 +223,37 @@ describe("action-plan email preparation", { concurrency: false }, () => {
     assert.equal(allowed.payload.attachments, undefined);
     assert.match(allowed.payload.text, /Send the update/);
     assert.equal(allowed.payload.from, "Agentic Coach <coach@agenticcoach.org>");
+  });
+});
+
+describe("delivery idempotency", { concurrency: false }, () => {
+  test("blocks a duplicate while pending and after success", () => {
+    __resetDeliveryIdempotencyForTests();
+    assert.equal(beginDelivery("owner:calendar:key").ok, true);
+    const pendingDuplicate = beginDelivery("owner:calendar:key");
+    assert.equal(pendingDuplicate.ok, false);
+    assert.equal(pendingDuplicate.state, "pending");
+    completeDelivery("owner:calendar:key");
+    const sentDuplicate = beginDelivery("owner:calendar:key");
+    assert.equal(sentDuplicate.ok, false);
+    assert.equal(sentDuplicate.state, "sent");
+  });
+
+  test("a failed delivery can be retried and identities do not collide", () => {
+    __resetDeliveryIdempotencyForTests();
+    assert.equal(beginDelivery("owner-a:email:key").ok, true);
+    assert.equal(beginDelivery("owner-b:email:key").ok, true);
+    failDelivery("owner-a:email:key");
+    assert.equal(beginDelivery("owner-a:email:key").ok, true);
+    const ownerBDuplicate = beginDelivery("owner-b:email:key");
+    assert.equal(ownerBDuplicate.ok, false);
+  });
+
+  test("expired keys can be delivered again", () => {
+    __resetDeliveryIdempotencyForTests();
+    assert.equal(beginDelivery("owner:calendar:old", 1000, 100).ok, true);
+    completeDelivery("owner:calendar:old", 1000, 100);
+    assert.equal(beginDelivery("owner:calendar:old", 1050, 100).ok, false);
+    assert.equal(beginDelivery("owner:calendar:old", 1101, 100).ok, true);
   });
 });
