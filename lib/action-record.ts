@@ -113,10 +113,11 @@ export const parseActionPatch = (
 export const parseActionStatusPatch = (
   body: unknown
 ): { ok: true; status: ActionStatus } | { ok: false; error: string; status: number } => {
-  const parsed = parseActionPatch(body);
-  if (!parsed.ok) return { ok: false, error: parsed.error, status: parsed.status };
-  if (parsed.patch.status === undefined) return { ok: false, error: "Status must be open or done.", status: 400 };
-  return { ok: true, status: parsed.patch.status };
+  if (!isPlainObject(body)) return { ok: false, error: "Request body must be a JSON object.", status: 400 };
+  if (body.status !== "open" && body.status !== "done") {
+    return { ok: false, error: "Status must be open or done.", status: 400 };
+  }
+  return { ok: true, status: body.status };
 };
 
 export const parseTrackedAction = (value: unknown): TrackedAction | null => {
