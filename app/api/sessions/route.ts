@@ -74,7 +74,8 @@ export async function POST(request: Request) {
   const now = new Date();
   const session = {
     ...payload,
-    ownerId: access.sid,
+    tenantId: access.identity.tenantId,
+    userId: access.identity.userId,
     createdAt: now,
     updatedAt: now
   };
@@ -98,7 +99,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: ACTION_STORAGE_ERROR }, { status: 503 });
       }
     }
-    const { tenantId: _tenantId, userId: _userId, ...publicSession } = session;
+    const { tenantId: _tenantId, userId: _userId, ownerId: _ownerId, ...publicSession } = session as typeof session & { ownerId?: string };
     return NextResponse.json({
       id: sessionId,
       ...publicSession
