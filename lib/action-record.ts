@@ -112,7 +112,7 @@ export const parseActionPatch = (
     if (body.reminderEmail !== null && (typeof body.reminderEmail !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.reminderEmail.trim()))) {
       return { ok: false, error: "Reminder email must be a valid email address or null.", status: 400 };
     }
-    patch.reminderEmail = body.reminderEmail === null ? null : body.reminderEmail.trim().toLowerCase();
+    patch.reminderEmail = body.reminderEmail === null ? null : String(body.reminderEmail).trim().toLowerCase();
   }
   if (body.reminderAt !== undefined) {
     if (body.reminderAt !== null && (typeof body.reminderAt !== "string" || Number.isNaN(Date.parse(body.reminderAt)))) {
