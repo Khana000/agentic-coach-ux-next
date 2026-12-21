@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { rateLimit, getClientIp } from "./rate-limit";
+import { canAccessRole, legacyIdentity, normaliseIdentity, type AppRole, type Identity } from "./identity";
 
 /**
  * Server-checked beta access.
@@ -15,10 +16,10 @@ import { rateLimit, getClientIp } from "./rate-limit";
 
 export const ACCESS_COOKIE_NAME = "ac_access";
 
-type AccessPayload = { sid: string; iat: number; exp: number };
+type AccessPayload = { sid: string; iat: number; exp: number; tenantId?: string; userId?: string; role?: AppRole; entitlementId?: string | null };
 
 export type AccessResult =
-  | { ok: true; sid: string; response?: undefined }
+  | { ok: true; sid: string; identity: Identity; response?: undefined }
   | { ok: false; sid?: undefined; response: NextResponse };
 
 const isProduction = () => process.env.NODE_ENV === "production";
@@ -69,9 +70,11 @@ export const isValidAccessCode = (candidate: string) => {
   return getCodes().some((code) => safeEqual(code, value));
 };
 
-export const createAccessToken = () => {
+export const createAccessToken = (identity?: Partial<Identity>) => {
   const now = Math.floor(Date.now() / 1000);
-  const payload: AccessPayload = { sid: randomUUID(), iat: now, exp: now + getTtlSeconds() };
+  const sid = randomUUID();
+  const resolved = normaliseIdentity({ ...identity, sid });
+  const payload: AccessPayload = { sid, iat: now, exp: now + getTtlSeconds(), tenantId: resolved.tenantId, userId: resolved.userId, role: resolved.role, entitlementId: resolved.entitlementId };
   const body = base64url(JSON.stringify(payload));
   return { token: `${body}.${sign(body)}`, maxAge: getTtlSeconds() };
 };
@@ -166,7 +169,8 @@ export const requireAccess = (
     }
   }
 
-  return { ok: true, sid: access.sid };
+  const identity = normaliseIdentity({ ...access, legacySessionId: access.sid });
+  return { ok: true, sid: access.sid, identity };
 };
 
 const numberFromEnv = (name: string, fallback: number) => {
@@ -191,3 +195,14 @@ export const DELIVERY_LIMITS = () => ({
   perSessionPerMinute: numberFromEnv("DELIVERY_RATE_LIMIT_PER_MINUTE", 10),
   perIpPerMinute: numberFromEnv("DELIVERY_RATE_LIMIT_PER_IP_PER_MINUTE", 30)
 });
+
+
+/** Require an authenticated identity with one of the supplied application roles. */
+export const requireRole = (request: Request, allowed: AppRole[]) => {
+  const access = requireAccess(request);
+  if (!access.ok) return access;
+  if (!canAccessRole(access.identity, allowed)) {
+    return { ok: false as const, response: NextResponse.json({ error: "You do not have permission to access this area.", code: "forbidden" }, { status: 403 }) };
+  }
+  return access;
+};
