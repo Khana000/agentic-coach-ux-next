@@ -38,7 +38,31 @@ export async function POST(request: Request) {
       { status: 403 }
     );
   }
-  const nextUsed = used + 1;
-  await collection.updateOne(key, { $set: { ...key, sessionsUsed: nextUsed, updatedAt: new Date() } }, { upsert: true });
-  return NextResponse.json({ allowed: true, sessionsLimit: limit, sessionsUsed: nextUsed, sessionsRemaining: Math.max(0, limit - nextUsed) });
+  const claimed = await collection.findOneAndUpdate(
+    { ...key, sessionsUsed: { $lt: limit } },
+    { $inc: { sessionsUsed: 1 }, $set: { ...key, updatedAt: new Date() } },
+    { returnDocument: "after" }
+  );
+  if (claimed) {
+    const nextUsed = Math.max(0, Number(claimed.sessionsUsed ?? used + 1));
+    return NextResponse.json({ allowed: true, sessionsLimit: limit, sessionsUsed: nextUsed, sessionsRemaining: Math.max(0, limit - nextUsed) });
+  }
+  if (!current) {
+    try {
+      await collection.insertOne({ ...key, sessionsUsed: 1, updatedAt: new Date() });
+      return NextResponse.json({ allowed: true, sessionsLimit: limit, sessionsUsed: 1, sessionsRemaining: Math.max(0, limit - 1) });
+    } catch {
+      // Another concurrent request created the usage row; retry through the guarded update.
+      const retry = await collection.findOneAndUpdate(
+        { ...key, sessionsUsed: { $lt: limit } },
+        { $inc: { sessionsUsed: 1 }, $set: { updatedAt: new Date() } },
+        { returnDocument: "after" }
+      );
+      if (retry) {
+        const retryUsed = Number(retry.sessionsUsed ?? limit);
+        return NextResponse.json({ allowed: true, sessionsLimit: limit, sessionsUsed: retryUsed, sessionsRemaining: Math.max(0, limit - retryUsed) });
+      }
+    }
+  }
+  return NextResponse.json({ allowed: false, sessionsLimit: limit, sessionsUsed: limit, sessionsRemaining: 0, code: "session_limit_reached" }, { status: 403 });
 }
