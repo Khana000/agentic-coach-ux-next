@@ -6,7 +6,8 @@ import {
   getAccessFromRequest,
   isAccessConfigured,
   isGateDisabled,
-  isValidAccessCode
+  isValidAccessCode,
+  resolveAccessIdentity
 } from "../../../lib/server/access";
 import { getClientIp, rateLimit } from "../../../lib/server/rate-limit";
 
@@ -54,7 +55,11 @@ export async function POST(request: Request) {
     );
   }
 
-  const { token, maxAge } = createAccessToken();
+  const identity = resolveAccessIdentity(code);
+  if (!identity) {
+    return NextResponse.json({ error: "That access code isn\'t valid. Please check it and try again.", code: "invalid_code" }, { status: 401 });
+  }
+  const { token, maxAge } = createAccessToken(identity);
   const response = NextResponse.json({ authorized: true });
   response.cookies.set(ACCESS_COOKIE_NAME, token, accessCookieOptions(maxAge));
   return response;
