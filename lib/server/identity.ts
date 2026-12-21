@@ -5,6 +5,7 @@ export type Identity = {
   userId: string;
   role: AppRole;
   entitlementId: string | null;
+  maxSessions: number | null;
   legacySessionId: string | null;
 };
 
@@ -16,6 +17,7 @@ export const legacyIdentity = (sid: string): Identity => ({
   userId: `beta:${sid}`,
   role: "USER",
   entitlementId: "beta",
+  maxSessions: 2,
   legacySessionId: sid
 });
 
@@ -27,6 +29,7 @@ export const normaliseIdentity = (value: Partial<Identity> & { sid?: string }): 
     userId: clean(value.userId, fallback.userId),
     role,
     entitlementId: typeof value.entitlementId === "string" && value.entitlementId.trim() ? value.entitlementId.trim() : fallback.entitlementId,
+    maxSessions: typeof value.maxSessions === "number" && Number.isFinite(value.maxSessions) && value.maxSessions >= 0 ? Math.floor(value.maxSessions) : fallback.maxSessions,
     legacySessionId: typeof value.legacySessionId === "string" ? value.legacySessionId : fallback.legacySessionId
   };
 };
