@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { VOICE_TOKEN_LIMITS, requireAccess } from "../../../../lib/server/access";\nimport { recordProviderMetric } from "../../../../lib/server/operations-metrics";
+import { VOICE_TOKEN_LIMITS, requireAccess } from "../../../../lib/server/access";
+import { recordProviderMetric } from "../../../../lib/server/operations-metrics";
 
 export const dynamic = "force-dynamic";
 
@@ -71,7 +72,8 @@ export async function GET(request: Request) {
     const payload = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-      console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, status: response.status }));\n      recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: false });
+      console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, status: response.status }));
+      recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: false });
       console.error(`[elevenlabs/token] ElevenLabs responded ${response.status}: ${JSON.stringify(payload).slice(0, 500)}`);
       return NextResponse.json(
         { error: "Voice coaching couldn't start just now. Please try again or continue by text.", code: "token_failed" },
@@ -88,10 +90,12 @@ export async function GET(request: Request) {
       );
     }
 
-    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: true, status: response.status }));\n    recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: true });
+    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: true, status: response.status }));
+    recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: true });
     return NextResponse.json({ token, agentId, mode: "token" });
   } catch (error) {
-    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, error: "network_failure" }));\n    recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: false });
+    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, error: "network_failure" }));
+    recordProviderMetric({ provider: "elevenlabs", kind: "voice", latencyMs: Date.now() - startedAt, ok: false });
     console.error("[elevenlabs/token] Failed to contact ElevenLabs:", error);
     return NextResponse.json(
       { error: "Voice coaching couldn't start just now. Please try again or continue by text.", code: "token_failed" },
