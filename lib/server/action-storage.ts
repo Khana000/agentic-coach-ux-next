@@ -3,6 +3,7 @@
 import { ObjectId } from "mongodb";
 import { draftsFromAgreed, type ActionDraft, type ActionStatus, type AgreedAction } from "../action-record";
 import getMongoClient from "../mongodb";
+import type { Identity } from "./identity";
 
 const COLLECTION = "actions";
 
@@ -10,7 +11,8 @@ const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
 
 type ActionDocument = {
   _id: ObjectId;
-  ownerId: string;
+  tenantId: string;
+  userId: string;
   sessionId: string;
   actionKey: string;
   title: string;
@@ -43,30 +45,30 @@ const collectionFor = async () => {
   return client.db(dbName()).collection<ActionDocument>(COLLECTION);
 };
 
-export const listOwnerActions = async (ownerId: string, limit: number) => {
+export const listOwnerActions = async (identity: Identity, limit: number) => {
   const collection = await collectionFor();
-  const docs = await collection.find({ ownerId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  const docs = await collection.find({ tenantId: identity.tenantId, userId: identity.userId }).sort({ createdAt: -1 }).limit(limit).toArray();
   return docs.map((doc) => toPublicAction(doc));
 };
 
 /** Insert agreed actions for a newly saved session. An existing done action keeps its status. */
-export const saveSessionActions = async (ownerId: string, sessionId: string, items: AgreedAction[], now = new Date()) => {
+export const saveSessionActions = async (identity: Identity, sessionId: string, items: AgreedAction[], now = new Date()) => {
   const drafts = draftsFromAgreed(items);
   if (!drafts.length) return [];
   const collection = await collectionFor();
-  const existing = await collection.find({ ownerId, sessionId }).toArray();
+  const existing = await collection.find({ tenantId: identity.tenantId, userId: identity.userId, sessionId }).toArray();
   const byKey = new Map(existing.map((doc) => [doc.actionKey, doc]));
   const saved = [];
   for (const draft of drafts) {
     const current = byKey.get(draft.actionKey);
-    saved.push(await upsertDraft(collection, ownerId, sessionId, draft, current, now));
+    saved.push(await upsertDraft(collection, identity, sessionId, draft, current, now));
   }
   return saved;
 };
 
 const upsertDraft = async (
   collection: Awaited<ReturnType<typeof collectionFor>>,
-  ownerId: string,
+  identity: Identity,
   sessionId: string,
   draft: ActionDraft,
   current: ActionDocument | undefined,
@@ -74,13 +76,14 @@ const upsertDraft = async (
 ) => {
   if (current) {
     await collection.updateOne(
-      { _id: current._id, ownerId },
+      { _id: current._id, tenantId: identity.tenantId, userId: identity.userId },
       { $set: { title: draft.title, dueAt: draft.dueAt, updatedAt: now } }
     );
     return toPublicAction({ ...current, title: draft.title, dueAt: draft.dueAt, updatedAt: now });
   }
   const document: Omit<ActionDocument, "_id"> = {
-    ownerId,
+    tenantId: identity.tenantId,
+    userId: identity.userId,
     sessionId,
     actionKey: draft.actionKey,
     title: draft.title,
@@ -105,7 +108,7 @@ const readUpdated = (result: unknown): ActionDocument | null => {
 };
 
 export const setActionStatus = async (
-  ownerId: string,
+  identity: Identity,
   id: string,
   status: ActionStatus,
   now = new Date()
@@ -113,7 +116,7 @@ export const setActionStatus = async (
   if (!ObjectId.isValid(id)) return { ok: false, error: "Invalid action id.", status: 400 };
   const collection = await collectionFor();
   const result = await collection.findOneAndUpdate(
-    { _id: new ObjectId(id), ownerId },
+    { _id: new ObjectId(id), tenantId: identity.tenantId, userId: identity.userId },
     { $set: { status, completedAt: status === "done" ? now : null, updatedAt: now } },
     { returnDocument: "after" }
   );
