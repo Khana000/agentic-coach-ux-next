@@ -2115,7 +2115,7 @@ export default function HomePage() {
     setTrackedActions(next);
   };
 
-  const patchTrackedAction = async (id: string, patch: { status?: "open" | "done"; dueAt?: string | null }) => {
+  const patchTrackedAction = async (id: string, patch: { status?: "open" | "done"; dueAt?: string | null; reminderEmail?: string | null; reminderAt?: string | null }) => {
     try {
       const response = await fetch(`/api/actions/${encodeURIComponent(id)}`, {
         method: "PATCH",
