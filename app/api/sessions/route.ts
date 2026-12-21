@@ -33,14 +33,15 @@ export async function GET(request: Request) {
     const sessions = await client
       .db(dbName())
       .collection(COLLECTION)
-      .find({ ownerId: access.sid })
+      .find({ tenantId: access.identity.tenantId,
+    userId: access.identity.userId })
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();
 
     return NextResponse.json({
       sessions: sessions.map(
-        ({ _id, ownerId: _ownerId, messages: _messages, plan: _plan, actionHubItems: _hub, actionDueDates: _dates, nowState: _now, ...session }) => ({
+        ({ _id, tenantId: _tenantId, userId: _userId, ownerId: _ownerId, messages: _messages, plan: _plan, actionHubItems: _hub, actionDueDates: _dates, nowState: _now, ...session }) => ({
           id: _id.toString(),
           ...session
         })
@@ -86,10 +87,10 @@ export async function POST(request: Request) {
     const agreed = agreedActionsFromSession(payload);
     if (agreed.length) {
       try {
-        await saveSessionActions(access.sid, sessionId, agreed, now);
+        await saveSessionActions(access.identity, sessionId, agreed, now);
       } catch (actionError) {
         try {
-          await db.collection(COLLECTION).deleteOne({ _id: result.insertedId, ownerId: access.sid });
+          await db.collection(COLLECTION).deleteOne({ _id: result.insertedId, tenantId: access.identity.tenantId, userId: access.identity.userId });
         } catch (rollbackError) {
           logSessionStorageError("delete", rollbackError);
         }
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: ACTION_STORAGE_ERROR }, { status: 503 });
       }
     }
-    const { ownerId: _ownerId, ...publicSession } = session;
+    const { tenantId: _tenantId, userId: _userId, ...publicSession } = session;
     return NextResponse.json({
       id: sessionId,
       ...publicSession
