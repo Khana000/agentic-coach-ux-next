@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const limitParam = Number(searchParams.get("limit") ?? 50);
     const limit = Number.isFinite(limitParam) ? Math.min(Math.max(Math.floor(limitParam), 1), 100) : 50;
-    const actions = await listOwnerActions(access.sid, limit);
+    const actions = await listOwnerActions(access.identity, limit);
     return NextResponse.json({ actions });
   } catch (error) {
     return storageFailure(error);
