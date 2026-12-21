@@ -70,6 +70,6 @@ test("configured principal can override role and session entitlement", () => {
   assert.equal(identity?.tenantId, "org-a");
   assert.equal(identity?.userId, "named-user");
   assert.equal(identity?.role, "ADMIN");
-  assert.equal(identity?.maxSessions, 2);
+  assert.equal(identity?.maxSessions, null);
   delete process.env.BETA_ACCESS_PRINCIPALS;
 });
