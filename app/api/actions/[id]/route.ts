@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { ACTION_STORAGE_ERROR, parseActionStatusPatch } from "../../../../lib/action-record";
+import { ACTION_STORAGE_ERROR, parseActionPatch } from "../../../../lib/action-record";
 import { requireAccess } from "../../../../lib/server/access";
-import { setActionStatus } from "../../../../lib/server/action-storage";
+import { patchAction } from "../../../../lib/server/action-storage";
 import { errorPayload, readJsonBody, successOf } from "../../../../lib/server/request-validation";
 import { logActionStorageError } from "../../../../lib/server/session-storage";
 
@@ -24,12 +24,12 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     return NextResponse.json({ error: parsedError.error }, { status: parsedError.status });
   }
 
-  const statusResult = parseActionStatusPatch(successOf(parsed).value);
-  const statusError = errorPayload(statusResult);
-  if (statusError) {
-    return NextResponse.json({ error: statusError.error }, { status: statusError.status });
+  const patchResult = parseActionPatch(successOf(parsed).value);
+  const patchError = errorPayload(patchResult);
+  if (patchError) {
+    return NextResponse.json({ error: patchError.error }, { status: patchError.status });
   }
-  const status = successOf(statusResult).status;
+  const patch = successOf(patchResult).patch;
 
   try {
     const updated = await setActionStatus(access.identity, params.id, status);
