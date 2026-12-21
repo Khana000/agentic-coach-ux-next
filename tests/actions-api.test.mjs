@@ -20,7 +20,9 @@ const createFakeMongo = ({ failActions = false } = {}) => {
     const docs = [];
     const matches = (doc, query) => {
       if (!query) return true;
-      if (query.tenantId && doc.tenantId !== query.tenantId) return false;\n      if (query.userId && doc.userId !== query.userId) return false;\n      if (query.ownerId && doc.ownerId !== query.ownerId) return false;
+      if (query.tenantId && doc.tenantId !== query.tenantId) return false;
+      if (query.userId && doc.userId !== query.userId) return false;
+      if (query.ownerId && doc.ownerId !== query.ownerId) return false;
       if (query.sessionId && doc.sessionId !== query.sessionId) return false;
       if (query._id && String(doc._id) !== String(query._id)) return false;
       return true;
