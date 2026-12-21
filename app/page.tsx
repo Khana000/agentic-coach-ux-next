@@ -774,12 +774,14 @@ function ActionProgress({
   actions,
   error,
   notice,
-  onToggle
+  onToggle,
+  onDueDate
 }: {
   actions: TrackedAction[];
   error: string;
   notice: string;
   onToggle: (action: TrackedAction) => void;
+  onDueDate: (action: TrackedAction, dueAt: string | null) => void;
 }) {
   const today = londonToday();
   const grouped = splitActions(actions, today);
@@ -821,6 +823,13 @@ function ActionProgress({
                         ? `${isActionOverdue(action, today) ? "Overdue" : "Due"} ${formatDueDate(action.dueAt)}`
                         : "No date yet"}
                     </span>
+                    <input
+                      type="date"
+                      aria-label={`Due date for ${action.title}`}
+                      value={action.dueAt ?? ""}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={(event) => onDueDate(action, event.target.value || null)}
+                    />
                   </span>
                 </label>
               ))}
@@ -2089,12 +2098,12 @@ export default function HomePage() {
     setTrackedActions(next);
   };
 
-  const patchActionStatus = async (id: string, status: "open" | "done") => {
+  const patchTrackedAction = async (id: string, patch: { status?: "open" | "done"; dueAt?: string | null }) => {
     try {
       const response = await fetch(`/api/actions/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status })
+        body: JSON.stringify(patch)
       });
       const data = (await response.json().catch(() => ({}))) as { action?: unknown; error?: string };
       const action = parseTrackedAction(data.action);
@@ -2110,6 +2119,10 @@ export default function HomePage() {
       return false;
     }
   };
+
+  const patchActionStatus = (id: string, status: "open" | "done") => patchTrackedAction(id, { status });
+
+  const patchActionDueDate = (id: string, dueAt: string | null) => patchTrackedAction(id, { dueAt });
 
   const loadTrackedActions = async () => {
     try {
@@ -3656,6 +3669,7 @@ export default function HomePage() {
                       error={actionsError}
                       notice={actionsNotice}
                       onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
+                      onDueDate={(action, dueAt) => void patchActionDueDate(action.id, dueAt)}
                     />
                     {historyLoading && sessionHistory.length === 0 && !historyError ? (
                       <p className="info">Loading saved sessions…</p>
