@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { DELIVERY_LIMITS, requireAccess } from "../../../lib/server/access";
+import { beginDelivery, completeDelivery, failDelivery } from "../../../lib/server/delivery-idempotency";
 import { prepareActionPlanEmail } from "../../../lib/server/prepare-action-plan-email";
 
 export async function POST(request: Request) {
@@ -11,6 +12,14 @@ export async function POST(request: Request) {
   const prepared = await prepareActionPlanEmail(request);
   if (!prepared.ok) {
     return NextResponse.json(prepared.body, { status: prepared.status, headers: prepared.headers });
+  }
+
+  const deliveryKey = request.headers.get("idempotency-key")?.trim();
+  if (deliveryKey) {
+    const started = beginDelivery(`${access.identity.tenantId}:${access.identity.userId}:email:${deliveryKey}`);
+    if (!started.ok) {
+      return NextResponse.json({ ok: true, duplicate: true });
+    }
   }
 
   const emailResponse = await fetch("https://api.resend.com/emails", {
@@ -25,8 +34,10 @@ export async function POST(request: Request) {
   if (!emailResponse.ok) {
     const errorText = await emailResponse.text();
     console.error(`[action-plan-email] Resend responded ${emailResponse.status}: ${errorText.slice(0, 500)}`);
+    if (deliveryKey) failDelivery(`${access.identity.tenantId}:${access.identity.userId}:email:${deliveryKey}`);
     return NextResponse.json({ error: "Action plan email failed.", code: "delivery_failed" }, { status: 502 });
   }
 
+  if (deliveryKey) completeDelivery(`${access.identity.tenantId}:${access.identity.userId}:email:${deliveryKey}`);
   return NextResponse.json({ ok: true });
 }
