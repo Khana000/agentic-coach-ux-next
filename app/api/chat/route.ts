@@ -6,6 +6,7 @@ import { logActionStorageError } from "../../../lib/server/session-storage";
 import { BOUNDARY_SYSTEM_RULES, detectBoundary, getBoundaryReply } from "../../../lib/server/boundary";
 import { errorPayload, parseChatMessages, readJsonBody, successOf } from "../../../lib/server/request-validation";
 import { looksLikeSafetyReply } from "../../../lib/safety-reply";
+import { completeCoachingChat } from "../../../lib/server/ai-provider";
 import {
   addDays,
   applyCoacheeDates,
@@ -1533,72 +1534,16 @@ export async function POST(request: Request) {
     : trimmedMessages;
 
   let response: Response;
-
-  if (antigravKey) {
-    // Prefer Antigravity API when key provided. Try it first, but fall back to OpenAI on network/DNS errors.
-    try {
-      response = await fetch(antigravEndpoint, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${antigravKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...llmMessages
-          ],
-          context: payload.context,
-          style: payload.style,
-          nowState: payload.nowState,
-          temperature: 0.4,
-          model
-        })
-      });
-    } catch (err: any) {
-      // Network or DNS error when calling Antigravity.
-      const msg = err?.message || String(err);
-      const isDnsError = (err?.cause && (err.cause.code === "ENOTFOUND" || err.cause.code === "EAI_AGAIN")) || /ENOTFOUND|getaddrinfo|EAI_AGAIN/.test(msg);
-
-      if (isDnsError && openaiKey) {
-        // Fallback to OpenAI
-        response = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openaiKey}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model,
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...llmMessages
-            ],
-            temperature: 0.4,
-            max_completion_tokens: maxResponseTokens
-          })
-        });
-      } else {
-        return NextResponse.json({ error: "Antigravity API unreachable.", details: msg }, { status: 502 });
-      }
-    }
-  } else {
-    response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openaiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...llmMessages
-        ],
-        temperature: 0.4,
-        max_completion_tokens: maxResponseTokens
-      })
-    });
+  try {
+    ({ response } = await completeCoachingChat({
+      model,
+      messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
+      temperature: 0.4,
+      maxCompletionTokens: maxResponseTokens
+    }));
+  } catch (error) {
+    console.error("[chat] AI provider gateway unavailable:", error instanceof Error ? error.message : "unknown_error");
+    return NextResponse.json({ error: "AI coaching isn't available right now. Please try again shortly." }, { status: 503 });
   }
 
   if (!response.ok) {
