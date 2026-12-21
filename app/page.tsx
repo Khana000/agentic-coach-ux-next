@@ -2136,7 +2136,7 @@ export default function HomePage() {
     return buildActionCheckIn(trackedActionsRef.current, londonToday()) ?? INITIAL_COACH_MESSAGE;
   };
 
-  const startTextSession = () => {
+  const startTextSession = async () => {
     if (!REQUIRE_BETA_LOGIN) {
       const sharedTestMode = isSharedTestMode();
       const trialUser = "TestUser";
@@ -2214,16 +2214,32 @@ export default function HomePage() {
       return true;
     }
 
-    if (current.sessionsRemaining <= 0) {
-      setErrorMessage("Trial limit reached: no coaching sessions remaining.");
+    let entitlement: { sessionsLimit?: number | null; sessionsUsed?: number; sessionsRemaining?: number | null; error?: string; code?: string };
+    try {
+      const response = await fetch("/api/access/session", { method: "POST", cache: "no-store" });
+      entitlement = (await response.json().catch(() => ({}))) as typeof entitlement;
+      if (!response.ok) {
+        setErrorMessage(
+          entitlement.code === "session_limit_reached"
+            ? "Trial limit reached: no coaching sessions remaining."
+            : entitlement.error || "Unable to start coaching right now. Please try again."
+        );
+        if (typeof entitlement.sessionsUsed === "number" && typeof entitlement.sessionsRemaining === "number") {
+          saveTrialStatus({ ...current, sessionsLimit: entitlement.sessionsLimit ?? current.sessionsLimit, sessionsUsed: entitlement.sessionsUsed, sessionsRemaining: entitlement.sessionsRemaining, activeSessionId: null }, trialUser);
+        }
+        return false;
+      }
+    } catch {
+      setErrorMessage("Unable to confirm your coaching allowance. Please try again.");
       return false;
     }
 
     const next = saveTrialStatus(
       {
         ...current,
-        sessionsUsed: current.sessionsUsed + 1,
-        sessionsRemaining: current.sessionsRemaining - 1,
+        sessionsLimit: entitlement.sessionsLimit ?? current.sessionsLimit,
+        sessionsUsed: entitlement.sessionsUsed ?? current.sessionsUsed + 1,
+        sessionsRemaining: entitlement.sessionsRemaining ?? Math.max(0, current.sessionsRemaining - 1),
         activeSessionId: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
       },
       trialUser
@@ -2258,7 +2274,7 @@ export default function HomePage() {
     if (coachingStartModeRef.current === "text") {
       await loadTrackedActions();
     }
-    const started = startTextSession();
+    const started = await startTextSession();
     if (!started) {
       return;
     }
