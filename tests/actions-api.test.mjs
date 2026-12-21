@@ -345,3 +345,63 @@ test("saving the same session actions twice is idempotent", async () => {
     __setMongoClientForTests(null);
   }
 });
+
+test("reminder settings are durable, editable, clearable and owner scoped", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await listed.json();
+    const target = actions[0];
+    const reminderAt = "2027-01-14T09:00:00.000Z";
+
+    const saved = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, {
+        method: "PATCH",
+        json: { reminderEmail: "CoachEE@Example.com", reminderAt }
+      }),
+      { params: { id: target.id } }
+    );
+    assert.equal(saved.status, 200);
+    const savedBody = await saved.json();
+    assert.equal(savedBody.action.reminderEmail, "coachee@example.com");
+    assert.equal(savedBody.action.reminderAt, reminderAt);
+
+    const reloaded = await listActions(request("http://localhost/api/actions"));
+    const reloadBody = await reloaded.json();
+    const persisted = reloadBody.actions.find((action) => action.id === target.id);
+    assert.equal(persisted.reminderEmail, "coachee@example.com");
+    assert.equal(persisted.reminderAt, reminderAt);
+
+    const stranger = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, {
+        method: "PATCH", ip: "203.0.113.99", json: { reminderAt: "2027-01-10T09:00:00.000Z" }
+      }),
+      { params: { id: target.id } }
+    );
+    assert.equal(stranger.status, 404);
+
+    const invalidEmail = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { reminderEmail: "not-email" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(invalidEmail.status, 400);
+
+    const invalidTime = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { reminderAt: "tomorrow" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(invalidTime.status, 400);
+
+    const cleared = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { reminderEmail: null, reminderAt: null } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(cleared.status, 200);
+    const clearedBody = await cleared.json();
+    assert.equal(clearedBody.action.reminderEmail, null);
+    assert.equal(clearedBody.action.reminderAt, null);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
