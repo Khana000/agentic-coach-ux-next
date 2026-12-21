@@ -54,6 +54,7 @@ export async function GET(request: Request) {
     return NextResponse.json(VOICE_UNAVAILABLE, { status: 503 });
   }
 
+  const startedAt = Date.now();
   try {
     const response = await fetch(
       `https://api.elevenlabs.io/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`,
@@ -70,6 +71,7 @@ export async function GET(request: Request) {
     const payload = await response.json().catch(() => ({}));
 
     if (!response.ok) {
+      console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, status: response.status }));
       console.error(`[elevenlabs/token] ElevenLabs responded ${response.status}: ${JSON.stringify(payload).slice(0, 500)}`);
       return NextResponse.json(
         { error: "Voice coaching couldn't start just now. Please try again or continue by text.", code: "token_failed" },
@@ -86,8 +88,10 @@ export async function GET(request: Request) {
       );
     }
 
+    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: true, status: response.status }));
     return NextResponse.json({ token, agentId, mode: "token" });
   } catch (error) {
+    console.info(JSON.stringify({ component: "voice_provider_gateway", provider: "elevenlabs", latencyMs: Date.now() - startedAt, ok: false, error: "network_failure" }));
     console.error("[elevenlabs/token] Failed to contact ElevenLabs:", error);
     return NextResponse.json(
       { error: "Voice coaching couldn't start just now. Please try again or continue by text.", code: "token_failed" },
