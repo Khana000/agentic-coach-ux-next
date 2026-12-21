@@ -16,7 +16,9 @@ const secretUri = "mongodb+srv://coach:super-secret-password@cluster.example.net
 const createFakeMongo = () => {
   const docs = [];
   const matches = (doc, query) => {
-    if (query.tenantId && doc.tenantId !== query.tenantId) return false;\n      if (query.userId && doc.userId !== query.userId) return false;\n      if (query.ownerId && doc.ownerId !== query.ownerId) return false;
+    if (query.tenantId && doc.tenantId !== query.tenantId) return false;
+      if (query.userId && doc.userId !== query.userId) return false;
+      if (query.ownerId && doc.ownerId !== query.ownerId) return false;
     if (query._id && !doc._id.equals(query._id)) return false;
     return true;
   };
