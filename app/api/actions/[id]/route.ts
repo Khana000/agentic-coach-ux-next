@@ -32,7 +32,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   const status = successOf(statusResult).status;
 
   try {
-    const updated = await setActionStatus(access.sid, params.id, status);
+    const updated = await setActionStatus(access.identity, params.id, status);
     const updatedError = errorPayload(updated);
     if (updatedError) {
       return NextResponse.json({ error: updatedError.error }, { status: updatedError.status });
