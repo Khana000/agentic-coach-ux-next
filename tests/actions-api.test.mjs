@@ -284,3 +284,64 @@ test("a failed action save rolls the session back", async () => {
     __setMongoClientForTests(null);
   }
 });
+
+
+test("an action due date is durable, isolated and survives a fresh list", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const first = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await first.json();
+    const target = actions.find((action) => action.title === "Send the agenda the day before");
+
+    const edited = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { dueAt: "2027-01-15" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(edited.status, 200);
+    const editedBody = await edited.json();
+    assert.equal(editedBody.action.dueAt, "2027-01-15");
+
+    const reloaded = await listActions(request("http://localhost/api/actions"));
+    const reloadBody = await reloaded.json();
+    assert.equal(reloadBody.actions.find((action) => action.id === target.id).dueAt, "2027-01-15");
+
+    const stranger = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", ip: "203.0.113.99", json: { dueAt: "2027-02-01" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(stranger.status, 404);
+
+    const afterStranger = await listActions(request("http://localhost/api/actions"));
+    const afterBody = await afterStranger.json();
+    assert.equal(afterBody.actions.find((action) => action.id === target.id).dueAt, "2027-01-15");
+
+    const invalid = await updateAction(
+      request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: { dueAt: "15/01/2027" } }),
+      { params: { id: target.id } }
+    );
+    assert.equal(invalid.status, 400);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
+
+test("saving the same session actions twice is idempotent", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    const created = await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    assert.equal(created.status, 200);
+    const saved = await created.json();
+    const { saveSessionActions } = await import("../lib/server/action-storage.ts");
+    const identity = { tenantId: "default", userId: "ip:203.0.113.10", role: "USER" };
+    await saveSessionActions(identity, saved.id, [
+      { title: "Send the agenda the day before", dueAt: "2026-12-16" },
+      { title: "Draft the opening line", dueAt: "2026-12-18" }
+    ]);
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const body = await listed.json();
+    assert.equal(body.actions.length, 2);
+  } finally {
+    __setMongoClientForTests(null);
+  }
+});
