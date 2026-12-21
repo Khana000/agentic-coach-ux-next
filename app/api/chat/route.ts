@@ -1309,7 +1309,7 @@ export async function POST(request: Request) {
 
   let priorActions: Awaited<ReturnType<typeof listOwnerActions>> = [];
   try {
-    priorActions = await listOwnerActions(access.sid, 40);
+    priorActions = await listOwnerActions(access.identity, 40);
   } catch (error) {
     logActionStorageError("list", error);
   }
