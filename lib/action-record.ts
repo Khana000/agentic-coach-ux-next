@@ -118,7 +118,7 @@ export const parseActionPatch = (
     if (body.reminderAt !== null && (typeof body.reminderAt !== "string" || Number.isNaN(Date.parse(body.reminderAt)))) {
       return { ok: false, error: "Reminder time must be a valid ISO date-time or null.", status: 400 };
     }
-    patch.reminderAt = body.reminderAt === null ? null : new Date(body.reminderAt).toISOString();
+    patch.reminderAt = body.reminderAt === null ? null : new Date(String(body.reminderAt)).toISOString();
   }
   if (patch.status === undefined && patch.dueAt === undefined && patch.reminderEmail === undefined && patch.reminderAt === undefined) {
     return { ok: false, error: "Provide status, dueAt or reminder settings to update.", status: 400 };
