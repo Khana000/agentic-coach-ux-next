@@ -2,7 +2,7 @@ name: Validate UAT preview
 
 on:
   push:
-    branches: ["redesign-uat-preview", "phase-0b-stabilise", "phase-1-identity-security", "phase-2-entitlements-access"]
+    branches: ["redesign-uat-preview", "phase-0b-stabilise", "phase-1-identity-security", "phase-2-entitlements-access", "phase-3-ai-voice-gateway"]
   pull_request:
     branches: ["redesign-uat-preview"]
   workflow_dispatch:
