@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
 import { errorPayload, parsePrompt, readJsonBody, successOf } from "../../../lib/server/request-validation";
+import { completeCoachingChat } from "../../../lib/server/ai-provider";
 
 type LlmRequest = {
   prompt?: string;
@@ -15,12 +16,7 @@ export async function POST(request: Request) {
     return access.response;
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_CHAT_MODEL ?? "gpt-4o-mini";
-
-  if (!apiKey) {
-    return NextResponse.json({ error: "Missing OPENAI_API_KEY." }, { status: 500 });
-  }
 
   const parsed = await readJsonBody(request);
   const parsedError = errorPayload(parsed);
@@ -62,22 +58,20 @@ export async function POST(request: Request) {
   const userContent = `Context: ${payload.context ?? "general"}\nStyle: ${payload.style ?? "balanced"
     }\nNowState: ${nowState}\nUser: ${payload.prompt ?? ""}`;
 
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
+  let response: Response;
+  try {
+    ({ response } = await completeCoachingChat({
       model,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userContent }
       ],
       temperature: 0.5,
-      response_format: { type: "json_object" }
-    })
-  });
+      responseFormat: { type: "json_object" }
+    }));
+  } catch {
+    return NextResponse.json({ error: "AI coaching isn't available right now." }, { status: 503 });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
