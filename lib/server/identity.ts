@@ -29,7 +29,7 @@ export const normaliseIdentity = (value: Partial<Identity> & { sid?: string }): 
     userId: clean(value.userId, fallback.userId),
     role,
     entitlementId: typeof value.entitlementId === "string" && value.entitlementId.trim() ? value.entitlementId.trim() : fallback.entitlementId,
-    maxSessions: typeof value.maxSessions === "number" && Number.isFinite(value.maxSessions) && value.maxSessions >= 0 ? Math.floor(value.maxSessions) : fallback.maxSessions,
+    maxSessions: value.maxSessions === null ? null : typeof value.maxSessions === "number" && Number.isFinite(value.maxSessions) && value.maxSessions >= 0 ? Math.floor(value.maxSessions) : fallback.maxSessions,
     legacySessionId: typeof value.legacySessionId === "string" ? value.legacySessionId : fallback.legacySessionId
   };
 };
