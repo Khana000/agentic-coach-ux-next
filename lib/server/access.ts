@@ -16,7 +16,7 @@ import { canAccessRole, legacyIdentity, normaliseIdentity, type AppRole, type Id
 
 export const ACCESS_COOKIE_NAME = "ac_access";
 
-type AccessPayload = { sid: string; iat: number; exp: number; tenantId?: string; userId?: string; role?: AppRole; entitlementId?: string | null };
+type AccessPayload = { sid: string; iat: number; exp: number; tenantId?: string; userId?: string; role?: AppRole; entitlementId?: string | null; maxSessions?: number | null };
 
 export type AccessResult =
   | { ok: true; sid: string; identity: Identity; response?: undefined }
@@ -62,6 +62,21 @@ const safeEqual = (a: string, b: string) => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
+const stableUserIdForCode = (code: string) => `beta:${createHmac("sha256", getSecret()).update(`access:${code}`).digest("hex").slice(0, 24)}`;
+
+export const resolveAccessIdentity = (candidate: string): Identity | null => {
+  const value = candidate.trim();
+  if (!value || !isValidAccessCode(value)) return null;
+  try {
+    const configured = JSON.parse(process.env.BETA_ACCESS_PRINCIPALS ?? "{}") as Record<string, Partial<Identity>>;
+    const principal = configured[value];
+    if (principal) return normaliseIdentity({ ...principal, sid: stableUserIdForCode(value) });
+  } catch {
+    console.error("[access] BETA_ACCESS_PRINCIPALS must be valid JSON.");
+  }
+  return normaliseIdentity({ tenantId: "beta", userId: stableUserIdForCode(value), role: "USER", entitlementId: "beta-trial", maxSessions: 2, sid: stableUserIdForCode(value) });
+};
+
 export const isValidAccessCode = (candidate: string) => {
   const value = candidate.trim();
   if (!value) {
@@ -74,7 +89,7 @@ export const createAccessToken = (identity?: Partial<Identity>) => {
   const now = Math.floor(Date.now() / 1000);
   const sid = randomUUID();
   const resolved = normaliseIdentity({ ...identity, sid });
-  const payload: AccessPayload = { sid, iat: now, exp: now + getTtlSeconds(), tenantId: resolved.tenantId, userId: resolved.userId, role: resolved.role, entitlementId: resolved.entitlementId };
+  const payload: AccessPayload = { sid, iat: now, exp: now + getTtlSeconds(), tenantId: resolved.tenantId, userId: resolved.userId, role: resolved.role, entitlementId: resolved.entitlementId, maxSessions: resolved.maxSessions };
   const body = base64url(JSON.stringify(payload));
   return { token: `${body}.${sign(body)}`, maxAge: getTtlSeconds() };
 };
