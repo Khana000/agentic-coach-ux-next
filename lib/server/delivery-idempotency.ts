@@ -4,7 +4,7 @@ const entries = new Map<string, Entry>();
 const DEFAULT_WINDOW_MS = 10 * 60_000;
 
 const cleanup = (now: number) => {
-  for (const [key, value] of entries) if (value.expiresAt <= now) entries.delete(key);
+  entries.forEach((value, key) => { if (value.expiresAt <= now) entries.delete(key); });
 };
 
 export const beginDelivery = (key: string, now = Date.now(), windowMs = DEFAULT_WINDOW_MS) => {
