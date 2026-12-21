@@ -1,7 +1,7 @@
 // MongoDB store for agreed coaching actions. Scoped by the same access identity as sessions.
 
 import { ObjectId } from "mongodb";
-import { draftsFromAgreed, type ActionDraft, type ActionStatus, type AgreedAction } from "../action-record";
+import { draftsFromAgreed, type ActionDraft, type ActionPatch, type ActionStatus, type AgreedAction } from "../action-record";
 import getMongoClient from "../mongodb";
 import type { Identity } from "./identity";
 
@@ -107,20 +107,29 @@ const readUpdated = (result: unknown): ActionDocument | null => {
   return doc._id ? doc : null;
 };
 
-export const setActionStatus = async (
+export const patchAction = async (
   identity: Identity,
   id: string,
-  status: ActionStatus,
+  patch: ActionPatch,
   now = new Date()
 ): Promise<{ ok: true; action: ReturnType<typeof toPublicAction> } | { ok: false; error: string; status: number }> => {
   if (!ObjectId.isValid(id)) return { ok: false, error: "Invalid action id.", status: 400 };
   const collection = await collectionFor();
+  const set: Record<string, unknown> = { updatedAt: now };
+  if (patch.dueAt !== undefined) set.dueAt = patch.dueAt;
+  if (patch.status !== undefined) {
+    set.status = patch.status;
+    set.completedAt = patch.status === "done" ? now : null;
+  }
   const result = await collection.findOneAndUpdate(
     { _id: new ObjectId(id), tenantId: identity.tenantId, userId: identity.userId },
-    { $set: { status, completedAt: status === "done" ? now : null, updatedAt: now } },
+    { $set: set },
     { returnDocument: "after" }
   );
   const updated = readUpdated(result);
   if (!updated) return { ok: false, error: "Action not found.", status: 404 };
   return { ok: true, action: toPublicAction(updated) };
 };
+
+export const setActionStatus = async (identity: Identity, id: string, status: ActionStatus, now = new Date()) =>
+  patchAction(identity, id, { status }, now);
