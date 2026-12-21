@@ -19,6 +19,8 @@ type ActionDocument = {
   status: ActionStatus;
   completedAt: Date | string | null;
   dueAt: string | null;
+  reminderEmail?: string | null;
+  reminderAt?: Date | string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 };
@@ -36,6 +38,8 @@ export const toPublicAction = (doc: ActionDocument) => ({
   status: doc.status === "done" ? ("done" as const) : ("open" as const),
   completedAt: asIso(doc.completedAt),
   dueAt: typeof doc.dueAt === "string" ? doc.dueAt : null,
+  reminderEmail: typeof doc.reminderEmail === "string" ? doc.reminderEmail : null,
+  reminderAt: asIso(doc.reminderAt),
   createdAt: asIso(doc.createdAt),
   updatedAt: asIso(doc.updatedAt)
 });
@@ -117,6 +121,8 @@ export const patchAction = async (
   const collection = await collectionFor();
   const set: Record<string, unknown> = { updatedAt: now };
   if (patch.dueAt !== undefined) set.dueAt = patch.dueAt;
+  if (patch.reminderEmail !== undefined) set.reminderEmail = patch.reminderEmail;
+  if (patch.reminderAt !== undefined) set.reminderAt = patch.reminderAt ? new Date(patch.reminderAt) : null;
   if (patch.status !== undefined) {
     set.status = patch.status;
     set.completedAt = patch.status === "done" ? now : null;
