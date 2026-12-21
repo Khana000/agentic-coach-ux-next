@@ -1,7 +1,7 @@
 // Phase 1 security boundary tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createAccessToken, requireRole, verifyAccessToken } from "../lib/server/access.ts";
+import { createAccessToken, requireRole, resolveAccessIdentity, verifyAccessToken } from "../lib/server/access.ts";
 import { identityFilter, normaliseIdentity } from "../lib/server/identity.ts";
 
 process.env.ACCESS_COOKIE_SECRET = "phase-one-test-secret-that-is-longer-than-32-characters";
@@ -41,4 +41,35 @@ test("tenant and user filters cannot collapse into a global query", () => {
   const b = identityFilter(normaliseIdentity({ tenantId: "org-b", userId: "same-name", role: "USER" }));
   assert.notDeepEqual(a, b);
   assert.equal(Object.keys(a).length, 2);
+});
+
+
+test("same access code resolves to the same stable user across sign-ins", () => {
+  const first = resolveAccessIdentity("test-code");
+  const second = resolveAccessIdentity("test-code");
+  assert.ok(first);
+  assert.ok(second);
+  assert.equal(first.userId, second.userId);
+  assert.equal(first.maxSessions, 2);
+  assert.ok(!first.userId.includes("test-code"));
+});
+
+test("different access codes resolve to different users without exposing raw codes", () => {
+  process.env.BETA_ACCESS_CODES = "test-code,second-code";
+  const first = resolveAccessIdentity("test-code");
+  const second = resolveAccessIdentity("second-code");
+  assert.ok(first);
+  assert.ok(second);
+  assert.notEqual(first.userId, second.userId);
+  assert.ok(!second.userId.includes("second-code"));
+});
+
+test("configured principal can override role and session entitlement", () => {
+  process.env.BETA_ACCESS_PRINCIPALS = JSON.stringify({ "test-code": { tenantId: "org-a", userId: "named-user", role: "ADMIN", entitlementId: "admin", maxSessions: null } });
+  const identity = resolveAccessIdentity("test-code");
+  assert.equal(identity?.tenantId, "org-a");
+  assert.equal(identity?.userId, "named-user");
+  assert.equal(identity?.role, "ADMIN");
+  assert.equal(identity?.maxSessions, 2);
+  delete process.env.BETA_ACCESS_PRINCIPALS;
 });
