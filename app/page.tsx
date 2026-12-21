@@ -775,13 +775,15 @@ function ActionProgress({
   error,
   notice,
   onToggle,
-  onDueDate
+  onDueDate,
+  onReminder
 }: {
   actions: TrackedAction[];
   error: string;
   notice: string;
   onToggle: (action: TrackedAction) => void;
   onDueDate: (action: TrackedAction, dueAt: string | null) => void;
+  onReminder: (action: TrackedAction, reminderEmail: string | null, reminderAt: string | null) => void;
 }) {
   const today = londonToday();
   const grouped = splitActions(actions, today);
@@ -829,6 +831,21 @@ function ActionProgress({
                       value={action.dueAt ?? ""}
                       onClick={(event) => event.stopPropagation()}
                       onChange={(event) => onDueDate(action, event.target.value || null)}
+                    />
+                    <input
+                      type="email"
+                      aria-label={`Reminder email for ${action.title}`}
+                      placeholder="Reminder email"
+                      value={action.reminderEmail ?? ""}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={(event) => onReminder(action, event.target.value || null, action.reminderAt ?? null)}
+                    />
+                    <input
+                      type="datetime-local"
+                      aria-label={`Reminder time for ${action.title}`}
+                      value={action.reminderAt ? action.reminderAt.slice(0, 16) : ""}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={(event) => onReminder(action, action.reminderEmail ?? null, event.target.value ? new Date(event.target.value).toISOString() : null)}
                     />
                   </span>
                 </label>
@@ -2123,6 +2140,9 @@ export default function HomePage() {
   const patchActionStatus = (id: string, status: "open" | "done") => patchTrackedAction(id, { status });
 
   const patchActionDueDate = (id: string, dueAt: string | null) => patchTrackedAction(id, { dueAt });
+
+  const patchActionReminder = (id: string, reminderEmail: string | null, reminderAt: string | null) =>
+    patchTrackedAction(id, { reminderEmail, reminderAt });
 
   const loadTrackedActions = async () => {
     try {
@@ -3672,6 +3692,7 @@ export default function HomePage() {
                       notice={actionsNotice}
                       onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
                       onDueDate={(action, dueAt) => void patchActionDueDate(action.id, dueAt)}
+                      onReminder={(action, reminderEmail, reminderAt) => void patchActionReminder(action.id, reminderEmail, reminderAt)}
                     />
                     {historyLoading && sessionHistory.length === 0 && !historyError ? (
                       <p className="info">Loading saved sessions…</p>
