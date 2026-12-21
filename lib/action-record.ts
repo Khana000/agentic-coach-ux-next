@@ -109,7 +109,7 @@ export const parseActionPatch = (
     patch.dueAt = body.dueAt === null ? null : String(body.dueAt);
   }
   if (body.reminderEmail !== undefined) {
-    if (body.reminderEmail !== null && (typeof body.reminderEmail !== "string" || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.reminderEmail.trim()))) {
+    if (body.reminderEmail !== null && (typeof body.reminderEmail !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.reminderEmail.trim()))) {
       return { ok: false, error: "Reminder email must be a valid email address or null.", status: 400 };
     }
     patch.reminderEmail = body.reminderEmail === null ? null : body.reminderEmail.trim().toLowerCase();
@@ -150,7 +150,13 @@ export const parseTrackedAction = (value: unknown): TrackedAction | null => {
     title,
     status,
     completedAt,
-    dueAt: isIsoDate(value.dueAt) ? value.dueAt : null
+    dueAt: isIsoDate(value.dueAt) ? value.dueAt : null,
+    reminderEmail: typeof value.reminderEmail === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.reminderEmail.trim())
+      ? value.reminderEmail.trim().toLowerCase()
+      : null,
+    reminderAt: typeof value.reminderAt === "string" && !Number.isNaN(Date.parse(value.reminderAt))
+      ? new Date(value.reminderAt).toISOString()
+      : null
   };
 };
 
