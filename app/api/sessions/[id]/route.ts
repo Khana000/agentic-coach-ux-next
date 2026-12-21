@@ -45,13 +45,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const session = await db.collection(COLLECTION).findOne({ _id: objectId, ownerId: access.sid });
+    const session = await db.collection(COLLECTION).findOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
 
     if (!session) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const { _id, ownerId: _ownerId, ...rest } = session;
+    const { _id, tenantId: _tenantId, userId: _userId, ownerId: _ownerId, ...rest } = session;
     return NextResponse.json({
       id: _id.toString(),
       ...rest
@@ -116,7 +116,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const db = client.db(dbName());
     const result = await db
       .collection(COLLECTION)
-      .findOneAndUpdate({ _id: objectId, ownerId: access.sid }, { $set: updates }, { returnDocument: "after" });
+      .findOneAndUpdate({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId }, { $set: updates }, { returnDocument: "after" });
 
     // MongoDB v6 returns the document directly unless includeResultMetadata=true.
     const updatedSession = ((result as unknown as { value?: Record<string, unknown> | null })?.value ??
@@ -126,7 +126,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const { _id, ownerId: _ownerId, ...rest } = updatedSession;
+    const { _id, tenantId: _tenantId, userId: _userId, ownerId: _ownerId, ...rest } = updatedSession;
     return NextResponse.json({
       id: _id.toString(),
       ...rest
@@ -150,7 +150,7 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const result = await db.collection(COLLECTION).deleteOne({ _id: objectId, ownerId: access.sid });
+    const result = await db.collection(COLLECTION).deleteOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
 
     if (!result.deletedCount) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
