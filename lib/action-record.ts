@@ -102,7 +102,7 @@ export const parseActionPatch = (
     if (body.dueAt !== null && !isIsoDate(body.dueAt)) {
       return { ok: false, error: "Due date must be YYYY-MM-DD or null.", status: 400 };
     }
-    patch.dueAt = body.dueAt;
+    patch.dueAt = body.dueAt === null ? null : String(body.dueAt);
   }
   if (patch.status === undefined && patch.dueAt === undefined) {
     return { ok: false, error: "Provide status or dueAt to update.", status: 400 };
