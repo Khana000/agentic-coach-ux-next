@@ -2856,7 +2856,8 @@ export default function HomePage() {
       const response = await fetch("/api/calendar-invite", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
+          "Idempotency-Key": `calendar:${actionText}:${toEmail}:${start.toISOString()}`
         },
         body: JSON.stringify({
           toEmail,
@@ -2899,7 +2900,8 @@ export default function HomePage() {
       const response = await fetch("/api/action-plan-email", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
+          "Idempotency-Key": `plan:${toEmail}:${actionHubItems.join("|")}`
         },
         body: JSON.stringify({
           toEmail,
