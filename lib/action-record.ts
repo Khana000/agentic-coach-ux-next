@@ -82,13 +82,41 @@ export const agreedActionsFromSession = (payload: SessionActionSource): AgreedAc
 export const draftsFromAgreed = (items: AgreedAction[]): ActionDraft[] =>
   items.map((item) => ({ ...item, actionKey: actionKeyFor(item.title) }));
 
+export type ActionPatch = {
+  status?: ActionStatus;
+  dueAt?: string | null;
+};
+
+export const parseActionPatch = (
+  body: unknown
+): { ok: true; patch: ActionPatch } | { ok: false; error: string; status: number } => {
+  if (!isPlainObject(body)) return { ok: false, error: "Request body must be a JSON object.", status: 400 };
+  const patch: ActionPatch = {};
+  if (body.status !== undefined) {
+    if (body.status !== "open" && body.status !== "done") {
+      return { ok: false, error: "Status must be open or done.", status: 400 };
+    }
+    patch.status = body.status;
+  }
+  if (body.dueAt !== undefined) {
+    if (body.dueAt !== null && !isIsoDate(body.dueAt)) {
+      return { ok: false, error: "Due date must be YYYY-MM-DD or null.", status: 400 };
+    }
+    patch.dueAt = body.dueAt;
+  }
+  if (patch.status === undefined && patch.dueAt === undefined) {
+    return { ok: false, error: "Provide status or dueAt to update.", status: 400 };
+  }
+  return { ok: true, patch };
+};
+
 export const parseActionStatusPatch = (
   body: unknown
 ): { ok: true; status: ActionStatus } | { ok: false; error: string; status: number } => {
-  if (!isPlainObject(body)) return { ok: false, error: "Request body must be a JSON object.", status: 400 };
-  const status = body.status === "open" || body.status === "done" ? body.status : undefined;
-  if (!status) return { ok: false, error: "Status must be open or done.", status: 400 };
-  return { ok: true, status };
+  const parsed = parseActionPatch(body);
+  if (!parsed.ok) return parsed;
+  if (parsed.patch.status === undefined) return { ok: false, error: "Status must be open or done.", status: 400 };
+  return { ok: true, status: parsed.patch.status };
 };
 
 export const parseTrackedAction = (value: unknown): TrackedAction | null => {
