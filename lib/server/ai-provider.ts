@@ -1,4 +1,4 @@
-export type AiMessage = { role: "system" | "user" | "assistant"; content: string };
+import { recordProviderMetric } from "./operations-metrics";\n\nexport type AiMessage = { role: "system" | "user" | "assistant"; content: string };
 
 export type AiCompletionRequest = {
   messages: AiMessage[];
@@ -62,16 +62,16 @@ export async function completeCoachingChat(request: AiCompletionRequest): Promis
         cache: "no-store"
       });
       const latencyMs = Date.now() - startedAt;
-      logMetric({ provider: "antigravity", fallbackUsed: false, latencyMs, ok: response.ok, status: response.status });
+      logMetric({ provider: "antigravity", fallbackUsed: false, latencyMs, ok: response.ok, status: response.status });\n      recordProviderMetric({ provider: "antigravity", kind: "ai", fallbackUsed: false, latencyMs, ok: response.ok });
       return { response, provider: "antigravity", fallbackUsed: false, latencyMs };
     } catch (error) {
       if (!openaiKey || !isNetworkFailure(error)) throw error;
-      logMetric({ provider: "antigravity", fallbackUsed: true, latencyMs: Date.now() - startedAt, ok: false, error: "network_failure" });
+      logMetric({ provider: "antigravity", fallbackUsed: true, latencyMs: Date.now() - startedAt, ok: false, error: "network_failure" });\n      recordProviderMetric({ provider: "antigravity", kind: "ai", fallbackUsed: true, latencyMs: Date.now() - startedAt, ok: false });
     }
   }
 
   const response = await callOpenAi(request, openaiKey);
   const latencyMs = Date.now() - startedAt;
-  logMetric({ provider: "openai", fallbackUsed: Boolean(antigravKey && antigravEndpoint), latencyMs, ok: response.ok, status: response.status });
+  logMetric({ provider: "openai", fallbackUsed: Boolean(antigravKey && antigravEndpoint), latencyMs, ok: response.ok, status: response.status });\n  recordProviderMetric({ provider: "openai", kind: "ai", fallbackUsed: Boolean(antigravKey && antigravEndpoint), latencyMs, ok: response.ok });
   return { response, provider: "openai", fallbackUsed: Boolean(antigravKey && antigravEndpoint), latencyMs };
 }
