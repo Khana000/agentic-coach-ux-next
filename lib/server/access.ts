@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { rateLimit, getClientIp } from "./rate-limit";
+import { distributedRateLimit, getClientIp } from "./rate-limit";
 import { canAccessRole, legacyIdentity, normaliseIdentity, type AppRole, type Identity } from "./identity";
 
 /**
@@ -140,7 +140,7 @@ export const accessCookieOptions = (maxAge: number) => ({
 });
 
 /** Call at the top of every protected route handler. */
-export const requireAccess = (
+export const requireAccess = async (
   request: Request,
   limits?: { name: string; perSessionPerMinute: number; perIpPerMinute: number }
 ): AccessResult => {
@@ -170,8 +170,10 @@ export const requireAccess = (
 
   if (limits) {
     const ip = getClientIp(request);
-    const perSession = rateLimit(`${limits.name}:sid:${access.sid}`, limits.perSessionPerMinute, 60_000);
-    const perIp = rateLimit(`${limits.name}:ip:${ip}`, limits.perIpPerMinute, 60_000);
+    const [perSession, perIp] = await Promise.all([
+      distributedRateLimit(`${limits.name}:sid:${access.sid}`, limits.perSessionPerMinute, 60_000),
+      distributedRateLimit(`${limits.name}:ip:${ip}`, limits.perIpPerMinute, 60_000)
+    ]);
     if (!perSession.ok || !perIp.ok) {
       const retryAfter = Math.max(perSession.retryAfterSeconds, perIp.retryAfterSeconds);
       return {
@@ -213,8 +215,8 @@ export const DELIVERY_LIMITS = () => ({
 
 
 /** Require an authenticated identity with one of the supplied application roles. */
-export const requireRole = (request: Request, allowed: AppRole[]) => {
-  const access = requireAccess(request);
+export const requireRole = async (request: Request, allowed: AppRole[]) => {
+  const access = await requireAccess(request);
   if (!access.ok) return access;
   if (!canAccessRole(access.identity, allowed)) {
     return { ok: false as const, response: NextResponse.json({ error: "You do not have permission to access this area.", code: "forbidden" }, { status: 403 }) };
