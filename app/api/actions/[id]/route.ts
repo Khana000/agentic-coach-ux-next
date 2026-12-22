@@ -12,8 +12,8 @@ const storageFailure = (error: unknown) => {
   return NextResponse.json({ error: ACTION_STORAGE_ERROR }, { status: 503 });
 };
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
-  const access = requireAccess(request);
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;\n  const access = requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
@@ -32,7 +32,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   const patch = successOf(patchResult).patch;
 
   try {
-    const updated = await patchAction(access.identity, params.id, patch);
+    const updated = await patchAction(access.identity, id, patch);
     const updatedError = errorPayload(updated);
     if (updatedError) {
       return NextResponse.json({ error: updatedError.error }, { status: updatedError.status });
