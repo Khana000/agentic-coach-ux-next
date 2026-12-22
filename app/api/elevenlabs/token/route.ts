@@ -24,7 +24,7 @@ const getAllowedAgentIds = () => {
 };
 
 export async function GET(request: Request) {
-  const access = requireAccess(request, VOICE_TOKEN_LIMITS());
+  const access = await requireAccess(request, VOICE_TOKEN_LIMITS());
   if (!access.ok) {
     return access.response;
   }
