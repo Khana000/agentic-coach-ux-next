@@ -56,7 +56,7 @@ const base64url = (input: Buffer | string) => Buffer.from(input).toString("base6
 
 const sign = (data: string) => createHmac("sha256", getSecret()).update(data).digest("base64url");
 
-const safeEqual = (a: string, b: string) => {
+export const safeEqual = (a: string, b: string) => {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -221,3 +221,23 @@ export const requireRole = (request: Request, allowed: AppRole[]) => {
   }
   return access;
 };
+
+
+/** Preview-owner credentials are configured server-side and never exposed to the browser bundle. */
+export const isOwnerAccessConfigured = () => Boolean(process.env.OWNER_USERNAME?.trim() && process.env.OWNER_PASSWORD?.trim() && getSecret().length >= 32);
+
+export const validateOwnerCredentials = (username: string, password: string) => {
+  const expectedUsername = process.env.OWNER_USERNAME?.trim() ?? "";
+  const expectedPassword = process.env.OWNER_PASSWORD?.trim() ?? "";
+  if (!expectedUsername || !expectedPassword) return false;
+  return safeEqual(username.trim(), expectedUsername) && safeEqual(password, expectedPassword);
+};
+
+export const ownerOperationsIdentity = (username: string): Identity =>
+  normaliseIdentity({
+    tenantId: "beta",
+    userId: `owner:${createHmac("sha256", getSecret()).update(`owner:${username.trim()}`).digest("hex").slice(0, 24)}`,
+    role: "OPERATIONS",
+    entitlementId: "owner",
+    maxSessions: null
+  });
