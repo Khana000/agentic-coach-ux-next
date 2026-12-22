@@ -27,8 +27,9 @@ const isProduction = () => process.env.NODE_ENV === "production";
 export const isGateDisabled = () => !isProduction() && process.env.ACCESS_GATE_DISABLED === "true";
 
 const getCodes = () =>
-  (process.env.BETA_ACCESS_CODES ?? "")
-    .split(",")
+  [process.env.BETA_ACCESS_CODES, process.env.TESTER_ACCESS_CODES]
+    .filter(Boolean)
+    .flatMap((value) => value!.split(","))
     .map((code) => code.trim())
     .filter(Boolean);
 
