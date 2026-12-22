@@ -31,14 +31,15 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 
 const toObjectId = (id: string) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const access = requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
 
   try {
-    const objectId = toObjectId(params.id);
+    const objectId = toObjectId(id);
     if (!objectId) {
       return NextResponse.json({ error: "Invalid session id." }, { status: 400 });
     }
@@ -61,14 +62,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
   }
 }
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const access = requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
 
   try {
-    const objectId = toObjectId(params.id);
+    const objectId = toObjectId(id);
     if (!objectId) {
       return NextResponse.json({ error: "Invalid session id." }, { status: 400 });
     }
@@ -136,14 +138,15 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   }
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const access = requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
 
   try {
-    const objectId = toObjectId(params.id);
+    const objectId = toObjectId(id);
     if (!objectId) {
       return NextResponse.json({ error: "Invalid session id." }, { status: 400 });
     }
