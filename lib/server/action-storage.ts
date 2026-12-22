@@ -1,5 +1,6 @@
 // MongoDB store for agreed coaching actions. Scoped by the same access identity as sessions.
 
+import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { draftsFromAgreed, type ActionDraft, type ActionPatch, type ActionStatus, type AgreedAction } from "../action-record";
 import getMongoClient from "../mongodb";
@@ -9,7 +10,7 @@ const COLLECTION = "actions";
 
 const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
 
-type ActionDocument = {
+export type ActionDocument = {
   _id: ObjectId;
   tenantId: string;
   userId: string;
@@ -21,6 +22,14 @@ type ActionDocument = {
   dueAt: string | null;
   reminderEmail?: string | null;
   reminderAt?: Date | string | null;
+  reminderJob?: {
+    id: string;
+    state: "pending" | "sending" | "sent" | "failed";
+    nextAt: Date;
+    expiresAt: Date;
+    attempts: number;
+    lease?: string;
+  } | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 };
@@ -44,7 +53,7 @@ export const toPublicAction = (doc: ActionDocument) => ({
   updatedAt: asIso(doc.updatedAt)
 });
 
-const collectionFor = async () => {
+export const collectionFor = async () => {
   const client = await getMongoClient();
   return client.db(dbName()).collection<ActionDocument>(COLLECTION);
 };
@@ -119,7 +128,26 @@ export const patchAction = async (
 ): Promise<{ ok: true; action: ReturnType<typeof toPublicAction> } | { ok: false; error: string; status: number }> => {
   if (!ObjectId.isValid(id)) return { ok: false, error: "Invalid action id.", status: 400 };
   const collection = await collectionFor();
+  const filter = { _id: new ObjectId(id), tenantId: identity.tenantId, userId: identity.userId };
   const set: Record<string, unknown> = { updatedAt: now };
+  const changesReminder = patch.reminderEmail !== undefined || patch.reminderAt !== undefined;
+  let previous: ActionDocument | null = null;
+  if (changesReminder) {
+    previous = await collection.findOne(filter);
+    if (!previous) return { ok: false, error: "Action not found.", status: 404 };
+    const email = patch.reminderEmail === undefined ? previous.reminderEmail : patch.reminderEmail;
+    const at = patch.reminderAt === undefined ? asIso(previous.reminderAt) : patch.reminderAt;
+    if (email && at && Date.parse(at) <= now.getTime()) {
+      return { ok: false, error: "Choose a reminder time in the future.", status: 400 };
+    }
+    // Explicit save arms the job; unchanged values never reset an existing job.
+    if (!email || !at || (patch.status ?? previous.status) !== "open") set.reminderJob = null;
+    else if (!previous.reminderJob || previous.reminderEmail !== email || asIso(previous.reminderAt) !== at) {
+      const nextAt = new Date(at);
+      set.reminderJob = { id: randomUUID(), state: "pending", nextAt, expiresAt: new Date(+nextAt + 20 * 3600_000), attempts: 0 };
+    }
+  }
+  if (patch.status === "done") set.reminderJob = null;
   if (patch.dueAt !== undefined) set.dueAt = patch.dueAt;
   if (patch.reminderEmail !== undefined) set.reminderEmail = patch.reminderEmail;
   if (patch.reminderAt !== undefined) set.reminderAt = patch.reminderAt ? new Date(patch.reminderAt) : null;
@@ -128,12 +156,14 @@ export const patchAction = async (
     set.completedAt = patch.status === "done" ? now : null;
   }
   const result = await collection.findOneAndUpdate(
-    { _id: new ObjectId(id), tenantId: identity.tenantId, userId: identity.userId },
+    previous ? { ...filter, updatedAt: previous.updatedAt } : filter,
     { $set: set },
     { returnDocument: "after" }
   );
   const updated = readUpdated(result);
-  if (!updated) return { ok: false, error: "Action not found.", status: 404 };
+  if (!updated) return previous
+    ? { ok: false, error: "This action changed. Refresh and try again.", status: 409 }
+    : { ok: false, error: "Action not found.", status: 404 };
   return { ok: true, action: toPublicAction(updated) };
 };
 

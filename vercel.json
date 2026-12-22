@@ -1,0 +1,10 @@
+{
+  "schedules": {
+    "phase6-due-coaching-reminders": {
+      "schedule": "*/15 * * * *",
+      "timezone": "UTC",
+      "path": "/api/internal/reminders",
+      "requestMethod": "GET"
+    }
+  }
+}

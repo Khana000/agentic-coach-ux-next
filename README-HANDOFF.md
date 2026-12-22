@@ -39,3 +39,26 @@ See `.env.example` for every variable.
 - The hard-coded beta password (`12345`) is gone from the client and the welcome screen. Access is controlled by the server-checked access code (see Fix #2). With `NEXT_PUBLIC_REQUIRE_BETA_LOGIN=true`, testers still enter a beta username (Beta1–Beta8), but only to pick which trial record to use.
 - The `?trialReset` / `?resetTrial` URL bypass only works in local development (`npm run dev`). Production builds ignore it.
 - Trial session counts are still kept in the browser, so clearing site data resets them. Enforcing them on the server would need a store keyed by user (for example MongoDB), which is not part of this change.
+
+## Phase 6 scheduled email preview
+
+The dispatch endpoint is off unless explicitly enabled and refuses production.
+Use a new, isolated MongoDB database, a private preview login, and set
+`SCHEDULED_REMINDERS_ENABLED=true`, `SCHEDULED_REMINDERS_TEST_RECIPIENT` to the
+single approved test address, `DELIVERY_ALLOWED_RECIPIENTS` to that same address,
+and a fresh branch-scoped `CRON_SECRET` (minimum 32 random characters).
+Configure the existing Resend API key and verified sender for that preview.
+Create a compound index on the preview actions collection for
+`status, reminderJob.state, reminderJob.nextAt` before any scaled rollout.
+Existing saved reminders are not sent retroactively unless explicitly saved again
+with a future time. Completing an action cancels its scheduled job. Reopening it
+does not automatically schedule another email. An email already accepted by the
+provider cannot be recalled. Delivery can occur after the requested minute due to
+the polling interval and the hosting scheduler's jitter.
+
+In Vercel **Observability → Schedules**, select the preview branch. Static
+preview schedules start inactive; activate only the isolated preview to test
+hands-off delivery. Save a synthetic action with a future reminder to the one
+approved address, close the browser, then verify delivery and schedule logs.
+Check that another scheduler tick does not send a duplicate. Confirm cancellation
+and rescheduling with fresh fixtures. Do not promote this preview to production.

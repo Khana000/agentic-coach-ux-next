@@ -770,6 +770,38 @@ const clearAllTrialStates = () => {
   keysToRemove.forEach((key) => window.localStorage.removeItem(key));
 };
 
+function ActionReminderFields({ action, onReminder }: {
+  action: TrackedAction;
+  onReminder: (action: TrackedAction, email: string | null, at: string | null) => Promise<boolean>;
+}) {
+  const localInput = (value?: string | null) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(+date)) return "";
+    return new Date(+date - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  };
+  const [email, setEmail] = useState(action.reminderEmail ?? "");
+  const [at, setAt] = useState(localInput(action.reminderAt));
+  const [busy, setBusy] = useState(false);
+  const save = async (clear = false) => {
+    setBusy(true);
+    try {
+      const ok = await onReminder(action, clear ? null : email.trim(), clear ? null : new Date(at).toISOString());
+      if (ok && clear) { setEmail(""); setAt(""); }
+    } finally { setBusy(false); }
+  };
+  if (action.status === "done") return null;
+  return <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <input type="email" required aria-label={`Reminder email for ${action.title}`}
+      placeholder="Reminder email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} />
+    <input type="datetime-local" required aria-label={`Reminder time for ${action.title} (local time)`}
+      value={at} onChange={(event) => setAt(event.target.value)} disabled={busy} />
+    <button type="submit" disabled={busy}>Save reminder</button>
+    {action.reminderAt || action.reminderEmail
+      ? <button type="button" disabled={busy} onClick={() => void save(true)}>Clear reminder</button> : null}
+  </form>;
+}
+
 function ActionProgress({
   actions,
   error,
@@ -783,7 +815,7 @@ function ActionProgress({
   notice: string;
   onToggle: (action: TrackedAction) => void;
   onDueDate: (action: TrackedAction, dueAt: string | null) => void;
-  onReminder: (action: TrackedAction, reminderEmail: string | null, reminderAt: string | null) => void;
+  onReminder: (action: TrackedAction, reminderEmail: string | null, reminderAt: string | null) => Promise<boolean>;
 }) {
   const today = londonToday();
   const grouped = splitActions(actions, today);
@@ -811,7 +843,7 @@ function ActionProgress({
             <div key={group.id} className="action-progress-group">
               <p className="action-progress-label">{group.label}</p>
               {group.items.map((action) => (
-                <label key={action.id} className="action-progress-item" data-testid="action-progress-item">
+                <div key={action.id} className="action-progress-item" data-testid="action-progress-item">
                   <input
                     type="checkbox"
                     checked={action.status === "done"}
@@ -832,23 +864,9 @@ function ActionProgress({
                       onClick={(event) => event.stopPropagation()}
                       onChange={(event) => onDueDate(action, event.target.value || null)}
                     />
-                    <input
-                      type="email"
-                      aria-label={`Reminder email for ${action.title}`}
-                      placeholder="Reminder email"
-                      value={action.reminderEmail ?? ""}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={(event) => onReminder(action, event.target.value || null, action.reminderAt ?? null)}
-                    />
-                    <input
-                      type="datetime-local"
-                      aria-label={`Reminder time for ${action.title}`}
-                      value={action.reminderAt ? action.reminderAt.slice(0, 16) : ""}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={(event) => onReminder(action, action.reminderEmail ?? null, event.target.value ? new Date(event.target.value).toISOString() : null)}
-                    />
+                    <ActionReminderFields key={`${action.reminderEmail}:${action.reminderAt}`} action={action} onReminder={onReminder} />
                   </span>
-                </label>
+                </div>
               ))}
             </div>
           ))}
@@ -3692,7 +3710,7 @@ export default function HomePage() {
                       notice={actionsNotice}
                       onToggle={(action) => void patchActionStatus(action.id, action.status === "done" ? "open" : "done")}
                       onDueDate={(action, dueAt) => void patchActionDueDate(action.id, dueAt)}
-                      onReminder={(action, reminderEmail, reminderAt) => void patchActionReminder(action.id, reminderEmail, reminderAt)}
+                      onReminder={(action, reminderEmail, reminderAt) => patchActionReminder(action.id, reminderEmail, reminderAt)}
                     />
                     {historyLoading && sessionHistory.length === 0 && !historyError ? (
                       <p className="info">Loading saved sessions…</p>
