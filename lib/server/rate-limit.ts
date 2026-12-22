@@ -29,6 +29,7 @@ export const rateLimit = (key: string, limit: number, windowMs: number): RateLim
  * so every Vercel runtime instance increments the same atomic counter.
  */
 export const distributedRateLimit = async (key: string, limit: number, windowMs: number, nowMs = Date.now()): Promise<RateLimitResult> => {
+  if (process.env.NODE_ENV !== "production" && !process.env["MONGO_DB_CONNECTION_STRING"]?.trim()) return rateLimit(key, limit, windowMs);
   const safeWindow = Math.max(1_000, Math.floor(windowMs));
   const windowStart = Math.floor(nowMs / safeWindow) * safeWindow;
   const resetAt = windowStart + safeWindow;
