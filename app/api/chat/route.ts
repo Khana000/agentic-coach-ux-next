@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { actionsClaimedDone, formatPriorActionsForCoach } from "../../../lib/action-record";
-import { CHAT_LIMITS, requireAccess } from "../../../lib/server/access";
+import { CHAT_LIMITS, enforceDistributedLimit, requireAccess } from "../../../lib/server/access";
 import { listOwnerActions } from "../../../lib/server/action-storage";
 import { logActionStorageError } from "../../../lib/server/session-storage";
 import { BOUNDARY_SYSTEM_RULES, detectBoundary, getBoundaryReply } from "../../../lib/server/boundary";
@@ -1123,7 +1123,8 @@ const buildFallbackCoachingReply = (latestUserMessage: string) => {
 };
 
 export async function POST(request: Request) {
-  const access = await requireAccess(request, CHAT_LIMITS());
+  const access = requireAccess(request);
+  if (access.ok) { const limited = await enforceDistributedLimit(request, access, CHAT_LIMITS()); if (limited) return limited; }
   if (!access.ok) {
     return access.response;
   }
