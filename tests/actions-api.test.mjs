@@ -6,6 +6,7 @@ import { __setMongoClientForTests } from "../lib/mongodb.ts";
 import { GET as listSessions, POST as createSession } from "../app/api/sessions/route.ts";
 import { GET as listActions } from "../app/api/actions/route.ts";
 import { PATCH as updateAction } from "../app/api/actions/[id]/route.ts";
+import { claimDueReminders, completeClaimedReminder, failClaimedReminder } from "../lib/server/action-storage.ts";
 
 process.env.ACCESS_GATE_DISABLED = "true";
 if (process.env.NODE_ENV === "production") {
@@ -25,6 +26,20 @@ const createFakeMongo = ({ failActions = false } = {}) => {
       if (query.ownerId && doc.ownerId !== query.ownerId) return false;
       if (query.sessionId && doc.sessionId !== query.sessionId) return false;
       if (query._id && String(doc._id) !== String(query._id)) return false;
+      if (query.status && doc.status !== query.status) return false;
+      if (query.reminderSentAt === null && doc.reminderSentAt != null) return false;
+      if (query.reminderEmail?.$type === "string" && typeof doc.reminderEmail !== "string") return false;
+      if (query.reminderEmail?.$ne === "" && doc.reminderEmail === "") return false;
+      if (query.reminderAt?.$lte && (!(doc.reminderAt instanceof Date) || doc.reminderAt > query.reminderAt.$lte)) return false;
+      if (Array.isArray(query.$or)) {
+        const orMatch = query.$or.some((part) => {
+          if (part.reminderLeaseUntil === null) return doc.reminderLeaseUntil == null;
+          if (part.reminderLeaseUntil?.$exists === false) return doc.reminderLeaseUntil === undefined;
+          if (part.reminderLeaseUntil?.$lte) return doc.reminderLeaseUntil instanceof Date && doc.reminderLeaseUntil <= part.reminderLeaseUntil.$lte;
+          return false;
+        });
+        if (!orMatch) return false;
+      }
       return true;
     };
     return {
@@ -404,4 +419,66 @@ test("reminder settings are durable, editable, clearable and owner scoped", asyn
   } finally {
     __setMongoClientForTests(null);
   }
+});
+
+test("scheduled reminders claim only due open unsent actions and do not double claim", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await listed.json();
+    const due = actions[0];
+    const future = actions[1];
+    await updateAction(request(`http://localhost/api/actions/${due.id}`, { method: "PATCH", json: {
+      reminderEmail: "due@example.com", reminderAt: "2027-01-10T09:00:00.000Z"
+    }}), { params: { id: due.id } });
+    await updateAction(request(`http://localhost/api/actions/${future.id}`, { method: "PATCH", json: {
+      reminderEmail: "future@example.com", reminderAt: "2027-01-12T09:00:00.000Z"
+    }}), { params: { id: future.id } });
+
+    const now = new Date("2027-01-11T09:00:00.000Z");
+    const first = await claimDueReminders(now);
+    assert.equal(first.length, 1);
+    assert.equal(first[0].reminderEmail, "due@example.com");
+    const concurrent = await claimDueReminders(now);
+    assert.equal(concurrent.length, 0);
+
+    await completeClaimedReminder(first[0].id, now);
+    const afterSuccess = await claimDueReminders(new Date("2027-01-11T10:00:00.000Z"));
+    assert.equal(afterSuccess.length, 0);
+  } finally { __setMongoClientForTests(null); }
+});
+
+test("failed scheduled reminder releases its lease for retry", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await listed.json();
+    const target = actions[0];
+    await updateAction(request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: {
+      reminderEmail: "retry@example.com", reminderAt: "2027-01-10T09:00:00.000Z"
+    }}), { params: { id: target.id } });
+    const now = new Date("2027-01-11T09:00:00.000Z");
+    const first = await claimDueReminders(now);
+    assert.equal(first.length, 1);
+    await failClaimedReminder(first[0].id, "delivery_503", now);
+    const retry = await claimDueReminders(new Date("2027-01-11T09:01:00.000Z"));
+    assert.equal(retry.length, 1);
+    assert.equal(retry[0].id, first[0].id);
+  } finally { __setMongoClientForTests(null); }
+});
+
+test("completed actions are not claimed for scheduled reminders", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    await createSession(request("http://localhost/api/sessions", { method: "POST", json: saveBody() }));
+    const listed = await listActions(request("http://localhost/api/actions"));
+    const { actions } = await listed.json();
+    const target = actions[0];
+    await updateAction(request(`http://localhost/api/actions/${target.id}`, { method: "PATCH", json: {
+      reminderEmail: "done@example.com", reminderAt: "2027-01-10T09:00:00.000Z", status: "done"
+    }}), { params: { id: target.id } });
+    assert.equal((await claimDueReminders(new Date("2027-01-11T09:00:00.000Z"))).length, 0);
+  } finally { __setMongoClientForTests(null); }
 });
