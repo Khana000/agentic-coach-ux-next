@@ -12,6 +12,8 @@ export const ensureOperationalIndexes = async () => {
     const db = client.db(dbName());
     const sessions = db.collection("sessions") as any;
     const actions = db.collection("actions") as any;
+    const rateLimits = db.collection("rate_limits") as any;
+    const operationalEvents = db.collection("operational_events") as any;
     if (typeof sessions.createIndex !== "function" || typeof actions.createIndex !== "function") {
       ensured = true;
       return;
@@ -27,7 +29,10 @@ export const ensureOperationalIndexes = async () => {
       actions.createIndex(
         { status: 1, reminderSentAt: 1, reminderAt: 1, reminderLeaseUntil: 1 },
         { name: "due_reminders" }
-      )
+      ),
+      rateLimits.createIndex({ expiresAt: 1 }, { name: "rate_limit_ttl", expireAfterSeconds: 0 }),
+      operationalEvents.createIndex({ at: -1 }, { name: "operational_events_recent" }),
+      operationalEvents.createIndex({ expiresAt: 1 }, { name: "operational_events_ttl", expireAfterSeconds: 0 })
     ]);
     ensured = true;
   })().finally(() => { inFlight = null; });
