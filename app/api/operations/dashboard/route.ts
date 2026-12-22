@@ -20,7 +20,7 @@ const durationMinutes=(s:any)=>{
 };
 
 export async function GET(request:Request){
- const access=await requireRole(request,["OPERATIONS"]); if(!access.ok)return access.response;
+ const access=requireRole(request,["OPERATIONS"]); if(!access.ok)return access.response;
  const provider=operationsMetricSnapshot(); let durableTelemetry:any=null; let storageHealthy=true;
  let sessions24h:number|null=null,totalSessions:number|null=null,activeUsers:number|null=null;
  const monthly:Array<{month:string;sessions:number;hours:number}>=[]; 
