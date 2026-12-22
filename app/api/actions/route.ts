@@ -12,7 +12,7 @@ const storageFailure = (error: unknown) => {
 };
 
 export async function GET(request: Request) {
-  const access = requireAccess(request);
+  const access = await requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
