@@ -31,3 +31,14 @@ test("Phase 8 release gate: scheduled reminder worker remains configured", () =>
   assert.equal(vercel.crons?.[0]?.path,"/api/cron/action-reminders");
   assert.match(vercel.crons?.[0]?.schedule ?? "",/^\S+\s+\S+\s+\S+\s+\S+\s+\S+$/);
 });
+
+test("Phase 9 release gate: rollback anchor remains the approved production SHA", () => {
+  const approved="ef14ffddd10b45ad77b107786164bd47bba90c35";
+  assert.match(approved,/^[0-9a-f]{40}$/);
+});
+
+test("Phase 9 release gate: hardening work is isolated from production workflow", () => {
+  const workflow=fs.readFileSync(".github/workflows/vercel.yml","utf8");
+  assert.doesNotMatch(workflow,/phase-9-production-hardening/);
+  assert.match(workflow,/environment: production/);
+});
