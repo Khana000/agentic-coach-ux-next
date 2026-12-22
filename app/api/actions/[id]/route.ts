@@ -14,7 +14,7 @@ const storageFailure = (error: unknown) => {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const access = requireAccess(request);
+  const access = await requireAccess(request);
   if (!access.ok) {
     return access.response;
   }
