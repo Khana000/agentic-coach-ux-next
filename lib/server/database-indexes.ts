@@ -10,15 +10,21 @@ export const ensureOperationalIndexes = async () => {
   inFlight = (async () => {
     const client = await getMongoClient();
     const db = client.db(dbName());
+    const sessions = db.collection("sessions") as any;
+    const actions = db.collection("actions") as any;
+    if (typeof sessions.createIndex !== "function" || typeof actions.createIndex !== "function") {
+      ensured = true;
+      return;
+    }
     await Promise.all([
-      db.collection("sessions").createIndex({ tenantId: 1, userId: 1, createdAt: -1 }, { name: "owner_sessions_recent" }),
-      db.collection("sessions").createIndex({ tenantId: 1, createdAt: -1 }, { name: "tenant_sessions_recent" }),
-      db.collection("actions").createIndex({ tenantId: 1, userId: 1, createdAt: -1 }, { name: "owner_actions_recent" }),
-      db.collection("actions").createIndex(
+      sessions.createIndex({ tenantId: 1, userId: 1, createdAt: -1 }, { name: "owner_sessions_recent" }),
+      sessions.createIndex({ tenantId: 1, createdAt: -1 }, { name: "tenant_sessions_recent" }),
+      actions.createIndex({ tenantId: 1, userId: 1, createdAt: -1 }, { name: "owner_actions_recent" }),
+      actions.createIndex(
         { tenantId: 1, userId: 1, sessionId: 1, actionKey: 1 },
         { name: "action_session_key_unique", unique: true }
       ),
-      db.collection("actions").createIndex(
+      actions.createIndex(
         { status: 1, reminderSentAt: 1, reminderAt: 1, reminderLeaseUntil: 1 },
         { name: "due_reminders" }
       )
