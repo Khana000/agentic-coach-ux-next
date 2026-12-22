@@ -1,3 +1,4 @@
+import { coachingCollection } from "../../../../lib/server/preview-collections";
 import { NextResponse } from "next/server";
 import { requireAccess } from "../../../../lib/server/access";
 import { ObjectId } from "mongodb";
@@ -45,7 +46,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const session = await db.collection(COLLECTION).findOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
+    const session = await db.collection(coachingCollection(COLLECTION)).findOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
 
     if (!session) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
@@ -115,7 +116,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const client = await getMongoClient();
     const db = client.db(dbName());
     const result = await db
-      .collection(COLLECTION)
+      .collection(coachingCollection(COLLECTION))
       .findOneAndUpdate({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId }, { $set: updates }, { returnDocument: "after" });
 
     // MongoDB v6 returns the document directly unless includeResultMetadata=true.
@@ -150,7 +151,7 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const result = await db.collection(COLLECTION).deleteOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
+    const result = await db.collection(coachingCollection(COLLECTION)).deleteOne({ _id: objectId, tenantId: access.identity.tenantId, userId: access.identity.userId });
 
     if (!result.deletedCount) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });

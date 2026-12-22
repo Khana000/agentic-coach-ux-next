@@ -1,3 +1,4 @@
+import { coachingCollection } from "../../../lib/server/preview-collections";
 import { NextResponse } from "next/server";
 import { agreedActionsFromSession, ACTION_STORAGE_ERROR } from "../../../lib/action-record";
 import { requireAccess } from "../../../lib/server/access";
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
     const client = await getMongoClient();
     const sessions = await client
       .db(dbName())
-      .collection(COLLECTION)
+      .collection(coachingCollection(COLLECTION))
       .find({ tenantId: access.identity.tenantId,
     userId: access.identity.userId })
       .sort({ createdAt: -1 })
@@ -83,7 +84,7 @@ export async function POST(request: Request) {
   try {
     const client = await getMongoClient();
     const db = client.db(dbName());
-    const result = await db.collection(COLLECTION).insertOne(session);
+    const result = await db.collection(coachingCollection(COLLECTION)).insertOne(session);
     const sessionId = result.insertedId.toString();
     const agreed = agreedActionsFromSession(payload);
     if (agreed.length) {
@@ -91,7 +92,7 @@ export async function POST(request: Request) {
         await saveSessionActions(access.identity, sessionId, agreed, now);
       } catch (actionError) {
         try {
-          await db.collection(COLLECTION).deleteOne({ _id: result.insertedId, tenantId: access.identity.tenantId, userId: access.identity.userId });
+          await db.collection(coachingCollection(COLLECTION)).deleteOne({ _id: result.insertedId, tenantId: access.identity.tenantId, userId: access.identity.userId });
         } catch (rollbackError) {
           logSessionStorageError("delete", rollbackError);
         }

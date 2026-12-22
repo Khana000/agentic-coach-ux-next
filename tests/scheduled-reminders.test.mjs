@@ -106,3 +106,24 @@ test("if the action changes after claim, lease recheck prevents delivery", async
     send: () => { assert.fail("must not send"); } });
   assert.deepEqual(result, { claimed: 1, sent: 0, failed: 0, retry: 0 });
 });
+
+test("isolated prefix applies only outside production and invalid settings do not activate a worker collection", async () => {
+  const { coachingCollection, getReminderPreviewPrefix } = await import("../lib/server/preview-collections.ts");
+  const old = { env: process.env.VERCEL_ENV, prefix: process.env.SCHEDULED_REMINDERS_COLLECTION_PREFIX };
+  try {
+    process.env.VERCEL_ENV = "preview";
+    process.env.SCHEDULED_REMINDERS_COLLECTION_PREFIX = "uat_phase6_fixture";
+    assert.equal(coachingCollection("actions"), "uat_phase6_fixture_actions");
+    assert.equal(coachingCollection("sessions"), "uat_phase6_fixture_sessions");
+    process.env.VERCEL_ENV = "production";
+    assert.equal(getReminderPreviewPrefix(), null);
+    assert.equal(coachingCollection("actions"), "actions");
+    process.env.VERCEL_ENV = "preview";
+    process.env.SCHEDULED_REMINDERS_COLLECTION_PREFIX = "actions";
+    assert.equal(getReminderPreviewPrefix(), null);
+  } finally {
+    for (const [key, val] of [["VERCEL_ENV", old.env], ["SCHEDULED_REMINDERS_COLLECTION_PREFIX", old.prefix]]) {
+      if (val === undefined) delete process.env[key]; else process.env[key] = val;
+    }
+  }
+});

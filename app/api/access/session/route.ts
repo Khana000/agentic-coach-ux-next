@@ -1,3 +1,4 @@
+import { coachingCollection } from "../../../../lib/server/preview-collections";
 import { NextResponse } from "next/server";
 import { requireAccess } from "../../../../lib/server/access";
 import getMongoClient from "../../../../lib/mongodb";
@@ -13,7 +14,7 @@ export async function GET(request: Request) {
   const limit = access.identity.maxSessions;
   if (limit === null) return NextResponse.json({ sessionsLimit: null, sessionsUsed: 0, sessionsRemaining: null });
   const client = await getMongoClient();
-  const usage = await client.db(dbName()).collection(COLLECTION).findOne({
+  const usage = await client.db(dbName()).collection(coachingCollection(COLLECTION)).findOne({
     tenantId: access.identity.tenantId,
     userId: access.identity.userId
   });
@@ -28,7 +29,7 @@ export async function POST(request: Request) {
   if (limit === null) return NextResponse.json({ allowed: true, sessionsLimit: null, sessionsUsed: 0, sessionsRemaining: null });
 
   const client = await getMongoClient();
-  const collection = client.db(dbName()).collection(COLLECTION);
+  const collection = client.db(dbName()).collection(coachingCollection(COLLECTION));
   const key = { tenantId: access.identity.tenantId, userId: access.identity.userId };
   const current = await collection.findOne(key);
   const used = Math.max(0, Number(current?.sessionsUsed ?? 0));

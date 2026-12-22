@@ -1,5 +1,6 @@
 // MongoDB store for agreed coaching actions. Scoped by the same access identity as sessions.
 
+import { coachingCollection } from "./preview-collections";
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { draftsFromAgreed, type ActionDraft, type ActionPatch, type ActionStatus, type AgreedAction } from "../action-record";
@@ -55,7 +56,7 @@ export const toPublicAction = (doc: ActionDocument) => ({
 
 export const collectionFor = async () => {
   const client = await getMongoClient();
-  return client.db(dbName()).collection<ActionDocument>(COLLECTION);
+  return client.db(dbName()).collection<ActionDocument>(coachingCollection(COLLECTION));
 };
 
 export const listOwnerActions = async (identity: Identity, limit: number) => {

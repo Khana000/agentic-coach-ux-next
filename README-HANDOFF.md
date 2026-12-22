@@ -43,7 +43,7 @@ See `.env.example` for every variable.
 ## Phase 6 scheduled email preview
 
 The dispatch endpoint is off unless explicitly enabled and refuses production.
-Use a new, isolated MongoDB database, a private preview login, and set
+Use newly namespaced collections in the existing preview MongoDB database and a private preview login. Set `SCHEDULED_REMINDERS_COLLECTION_PREFIX` to a new value such as `uat_phase6_reminder_20261222` (the worker refuses unprefixed collections), and set
 `SCHEDULED_REMINDERS_ENABLED=true`, `SCHEDULED_REMINDERS_TEST_RECIPIENT` to the
 single approved test address, `DELIVERY_ALLOWED_RECIPIENTS` to that same address,
 and a fresh branch-scoped `CRON_SECRET` (minimum 32 random characters).

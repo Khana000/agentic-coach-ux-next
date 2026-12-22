@@ -1,3 +1,4 @@
+import { coachingCollection } from "../../../../lib/server/preview-collections";
 import { NextResponse } from "next/server";
 import { requireRole } from "../../../../lib/server/access";
 import { operationsMetricSnapshot } from "../../../../lib/server/operations-metrics";
@@ -15,7 +16,7 @@ export async function GET(request: Request) {
   let storageHealthy = true;
   try {
     const client = await getMongoClient();
-    const collection = client.db(dbName()).collection("sessions");
+    const collection = client.db(dbName()).collection(coachingCollection("sessions"));
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
     [sessions24h, totalSessions] = await Promise.all([
       collection.countDocuments({ tenantId: access.identity.tenantId, createdAt: { $gte: since } }),

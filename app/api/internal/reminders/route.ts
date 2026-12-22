@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getReminderPreviewPrefix } from "../../../../lib/server/preview-collections";
 import { collectionFor } from "../../../../lib/server/action-storage";
 import { dispatchScheduledReminders, isReminderWorkerAuthorized } from "../../../../lib/server/scheduled-reminders";
 
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
   const previewRecipient = process.env.SCHEDULED_REMINDERS_TEST_RECIPIENT?.trim().toLowerCase();
   const from = process.env.ACTION_PLAN_FROM_EMAIL?.trim() || process.env.CALENDAR_FROM_EMAIL?.trim();
   const key = process.env.RESEND_API_KEY;
-  if (!previewRecipient || !from || !key) return NextResponse.json({ error: "Reminder delivery is not configured." }, { status: 503 });
+  if (!getReminderPreviewPrefix() || !previewRecipient || !from || !key) return NextResponse.json({ error: "Reminder delivery is not configured." }, { status: 503 });
   try {
     const collection = await collectionFor();
     const result = await dispatchScheduledReminders({ collection, previewRecipient, send: (email, id) =>
