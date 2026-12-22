@@ -1,3 +1,4 @@
+import getMongoClient from "../mongodb";
 export type ProviderMetric = {
   provider: "antigravity" | "openai" | "elevenlabs";
   kind: "ai" | "voice";
@@ -18,14 +19,26 @@ const MAX_METRICS = 500;
 const metrics: ProviderMetric[] = [];
 const events: OperationalEvent[] = [];
 
+const persistMetric = async (doc: Record<string, unknown>) => {
+  try {
+    const client = await getMongoClient();
+    const at = new Date();
+    await client.db(process.env["MONGO_DB_NAME"]?.trim() || "coaching").collection("operational_events").insertOne({ ...doc, at, expiresAt: new Date(at.getTime() + 30 * 86400_000) });
+  } catch (error) {
+    console.error(`[operations-metrics] durable write failed: ${error instanceof Error ? error.name : "Error"}`);
+  }
+};
+
 export const recordProviderMetric = (metric: Omit<ProviderMetric, "at">) => {
   metrics.push({ ...metric, at: Date.now() });
   if (metrics.length > MAX_METRICS) metrics.splice(0, metrics.length - MAX_METRICS);
+  void persistMetric({ type: "provider", ...metric });
 };
 
 export const recordOperationalEvent = (event: Omit<OperationalEvent, "at">) => {
   events.push({ ...event, at: Date.now() });
   if (events.length > MAX_METRICS) events.splice(0, events.length - MAX_METRICS);
+  void persistMetric({ type: "operational", ...event });
 };
 
 const percentile = (values: number[], p: number) => {
@@ -76,3 +89,12 @@ export const operationsMetricSnapshot = () => {
 };
 
 export const __resetOperationsMetricsForTests = () => { metrics.length = 0; events.length = 0; };
+
+
+export const durableOperationsMetricSnapshot = async () => {
+  const client = await getMongoClient();
+  const since = new Date(Date.now() - 24 * 60 * 60_000);
+  const rows = await client.db(process.env["MONGO_DB_NAME"]?.trim() || "coaching").collection("operational_events").find({ at: { $gte: since } }).sort({ at: -1 }).limit(5000).toArray();
+  const failures = rows.filter((r:any)=>r.ok===false).length;
+  return { scope:"global-durable", windowHours:24, events:rows.length, failures, successRate:rows.length ? Math.round(((rows.length-failures)/rows.length)*1000)/10 : 100 };
+};
