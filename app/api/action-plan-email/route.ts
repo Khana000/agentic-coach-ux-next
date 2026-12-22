@@ -39,5 +39,8 @@ export async function POST(request: Request) {
   }
 
   if (deliveryKey) completeDelivery(`${access.identity.tenantId}:${access.identity.userId}:email:${deliveryKey}`);
-  return NextResponse.json({ ok: true });
+  const provider = await emailResponse.json().catch(() => ({} as { id?: string }));
+  const providerId = typeof provider?.id === "string" ? provider.id : null;
+  console.info(`[action-plan-email] Resend accepted delivery${providerId ? ` id=${providerId}` : ""}`);
+  return NextResponse.json({ ok: true, accepted: true, provider: "resend", providerId });
 }
