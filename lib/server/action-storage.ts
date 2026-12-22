@@ -21,6 +21,9 @@ type ActionDocument = {
   dueAt: string | null;
   reminderEmail?: string | null;
   reminderAt?: Date | string | null;
+  reminderSentAt?: Date | string | null;
+  reminderLeaseUntil?: Date | string | null;
+  reminderLastError?: string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 };
@@ -40,6 +43,7 @@ export const toPublicAction = (doc: ActionDocument) => ({
   dueAt: typeof doc.dueAt === "string" ? doc.dueAt : null,
   reminderEmail: typeof doc.reminderEmail === "string" ? doc.reminderEmail : null,
   reminderAt: asIso(doc.reminderAt),
+  reminderSentAt: asIso(doc.reminderSentAt),
   createdAt: asIso(doc.createdAt),
   updatedAt: asIso(doc.updatedAt)
 });
@@ -122,7 +126,17 @@ export const patchAction = async (
   const set: Record<string, unknown> = { updatedAt: now };
   if (patch.dueAt !== undefined) set.dueAt = patch.dueAt;
   if (patch.reminderEmail !== undefined) set.reminderEmail = patch.reminderEmail;
-  if (patch.reminderAt !== undefined) set.reminderAt = patch.reminderAt ? new Date(patch.reminderAt) : null;
+  if (patch.reminderAt !== undefined) {
+    set.reminderAt = patch.reminderAt ? new Date(patch.reminderAt) : null;
+    set.reminderSentAt = null;
+    set.reminderLeaseUntil = null;
+    set.reminderLastError = null;
+  }
+  if (patch.reminderEmail !== undefined) {
+    set.reminderSentAt = null;
+    set.reminderLeaseUntil = null;
+    set.reminderLastError = null;
+  }
   if (patch.status !== undefined) {
     set.status = patch.status;
     set.completedAt = patch.status === "done" ? now : null;
@@ -139,3 +153,77 @@ export const patchAction = async (
 
 export const setActionStatus = async (identity: Identity, id: string, status: ActionStatus, now = new Date()) =>
   patchAction(identity, id, { status }, now);
+
+
+export type ClaimedReminder = {
+  id: string;
+  tenantId: string;
+  userId: string;
+  title: string;
+  reminderEmail: string;
+  reminderAt: string;
+};
+
+export const claimDueReminders = async (now = new Date(), limit = 50): Promise<ClaimedReminder[]> => {
+  const collection = await collectionFor();
+  const leaseUntil = new Date(now.getTime() + 5 * 60_000);
+  const candidates = await collection.find({
+    status: "open",
+    reminderEmail: { $type: "string", $ne: "" },
+    reminderAt: { $lte: now },
+    reminderSentAt: null,
+    $or: [
+      { reminderLeaseUntil: null },
+      { reminderLeaseUntil: { $exists: false } },
+      { reminderLeaseUntil: { $lte: now } }
+    ]
+  }).sort({ reminderAt: 1 }).limit(Math.max(1, Math.min(limit, 100))).toArray();
+  const claimed: ClaimedReminder[] = [];
+  for (const candidate of candidates) {
+    const result = await collection.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        status: "open",
+        reminderSentAt: null,
+        $or: [
+          { reminderLeaseUntil: null },
+          { reminderLeaseUntil: { $exists: false } },
+          { reminderLeaseUntil: { $lte: now } }
+        ]
+      },
+      { $set: { reminderLeaseUntil: leaseUntil, updatedAt: now } },
+      { returnDocument: "after" }
+    );
+    const doc = readUpdated(result);
+    if (!doc || typeof doc.reminderEmail !== "string" || !doc.reminderEmail || !doc.reminderAt) continue;
+    const reminderAt = asIso(doc.reminderAt);
+    if (!reminderAt) continue;
+    claimed.push({
+      id: doc._id.toString(),
+      tenantId: doc.tenantId,
+      userId: doc.userId,
+      title: doc.title,
+      reminderEmail: doc.reminderEmail,
+      reminderAt
+    });
+  }
+  return claimed;
+};
+
+export const completeClaimedReminder = async (id: string, now = new Date()) => {
+  if (!ObjectId.isValid(id)) return;
+  const collection = await collectionFor();
+  await collection.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { reminderSentAt: now, reminderLeaseUntil: null, reminderLastError: null, updatedAt: now } }
+  );
+};
+
+export const failClaimedReminder = async (id: string, error: string, now = new Date()) => {
+  if (!ObjectId.isValid(id)) return;
+  const collection = await collectionFor();
+  await collection.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { reminderLeaseUntil: null, reminderLastError: error.slice(0, 240), updatedAt: now } }
+  );
+};
