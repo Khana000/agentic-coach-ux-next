@@ -140,7 +140,7 @@ export const accessCookieOptions = (maxAge: number) => ({
 });
 
 /** Call at the top of every protected route handler. */
-export const requireAccess = async (
+export const requireAccess = (
   request: Request,
   limits?: { name: string; perSessionPerMinute: number; perIpPerMinute: number }
 ): AccessResult => {
@@ -168,26 +168,21 @@ export const requireAccess = async (
     };
   }
 
-  if (limits) {
-    const ip = getClientIp(request);
-    const [perSession, perIp] = await Promise.all([
-      distributedRateLimit(`${limits.name}:sid:${access.sid}`, limits.perSessionPerMinute, 60_000),
-      distributedRateLimit(`${limits.name}:ip:${ip}`, limits.perIpPerMinute, 60_000)
-    ]);
-    if (!perSession.ok || !perIp.ok) {
-      const retryAfter = Math.max(perSession.retryAfterSeconds, perIp.retryAfterSeconds);
-      return {
-        ok: false,
-        response: NextResponse.json(
-          { error: "You're sending messages very quickly. Please wait a moment and try again.", code: "rate_limited" },
-          { status: 429, headers: { "Retry-After": String(retryAfter) } }
-        )
-      };
-    }
-  }
+
 
   const identity = normaliseIdentity({ ...access, legacySessionId: access.sid });
   return { ok: true, sid: access.sid, identity };
+};
+
+export const enforceDistributedLimit = async (request: Request, access: Extract<AccessResult, { ok: true }>, limits: { name: string; perSessionPerMinute: number; perIpPerMinute: number }) => {
+  const ip = getClientIp(request);
+  const [perSession, perIp] = await Promise.all([
+    distributedRateLimit(`${limits.name}:sid:${access.sid}`, limits.perSessionPerMinute, 60_000),
+    distributedRateLimit(`${limits.name}:ip:${ip}`, limits.perIpPerMinute, 60_000)
+  ]);
+  if (perSession.ok && perIp.ok) return null;
+  const retryAfter = Math.max(perSession.retryAfterSeconds, perIp.retryAfterSeconds);
+  return NextResponse.json({ error: "You're sending messages very quickly. Please wait a moment and try again.", code: "rate_limited" }, { status: 429, headers: { "Retry-After": String(retryAfter) } });
 };
 
 const numberFromEnv = (name: string, fallback: number) => {
@@ -215,8 +210,8 @@ export const DELIVERY_LIMITS = () => ({
 
 
 /** Require an authenticated identity with one of the supplied application roles. */
-export const requireRole = async (request: Request, allowed: AppRole[]) => {
-  const access = await requireAccess(request);
+export const requireRole = (request: Request, allowed: AppRole[]) => {
+  const access = requireAccess(request);
   if (!access.ok) return access;
   if (!canAccessRole(access.identity, allowed)) {
     return { ok: false as const, response: NextResponse.json({ error: "You do not have permission to access this area.", code: "forbidden" }, { status: 403 }) };
