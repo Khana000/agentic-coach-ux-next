@@ -38,4 +38,14 @@ See `.env.example` for every variable.
 ## Beta login and trial limits (Fix #4)
 - The hard-coded beta password (`12345`) is gone from the client and the welcome screen. Access is controlled by the server-checked access code (see Fix #2). With `NEXT_PUBLIC_REQUIRE_BETA_LOGIN=true`, testers still enter a beta username (Beta1–Beta8), but only to pick which trial record to use.
 - The `?trialReset` / `?resetTrial` URL bypass only works in local development (`npm run dev`). Production builds ignore it.
-- Trial session counts are still kept in the browser, so clearing site data resets them. Enforcing them on the server would need a store keyed by user (for example MongoDB), which is not part of this change.
+- Trial session entitlements are enforced server-side against the authenticated identity. Browser refresh/login does not consume a session, and clearing browser data does not reset the server-side allowance.
+
+
+## Release certification
+- Production releases must pass the full regression suite before the deploy job can run.
+- Use `npm ci` for deterministic CI installs.
+- Production deployment remains an explicitly protected GitHub environment action.
+- Vercel Git previews are the UAT surface; do not treat a preview as production.
+- Action reminders are durable and run through Vercel Cron. On the current Hobby plan the configured cadence is daily at 08:00 UTC.
+- Provider/operational counters shown in the operations dashboard are diagnostic per runtime instance. Mongo-backed service health and Vercel logs are the durable operational evidence.
+- The in-memory request limiter is a per-instance brake, not a hard distributed quota. A shared rate-limit store remains required before an unrestricted high-concurrency public launch.
