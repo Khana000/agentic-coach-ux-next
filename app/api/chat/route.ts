@@ -1123,7 +1123,7 @@ const buildFallbackCoachingReply = (latestUserMessage: string) => {
 };
 
 export async function POST(request: Request) {
-  const access = requireAccess(request, CHAT_LIMITS());
+  const access = await requireAccess(request, CHAT_LIMITS());
   if (!access.ok) {
     return access.response;
   }
