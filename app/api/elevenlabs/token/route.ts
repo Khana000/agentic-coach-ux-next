@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { VOICE_TOKEN_LIMITS, requireAccess } from "../../../../lib/server/access";
+import { VOICE_TOKEN_LIMITS, enforceDistributedLimit, requireAccess } from "../../../../lib/server/access";
 import { recordProviderMetric } from "../../../../lib/server/operations-metrics";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,8 @@ const getAllowedAgentIds = () => {
 };
 
 export async function GET(request: Request) {
-  const access = await requireAccess(request, VOICE_TOKEN_LIMITS());
+  const access = requireAccess(request);
+  if (access.ok) { const limited = await enforceDistributedLimit(request, access, VOICE_TOKEN_LIMITS()); if (limited) return limited; }
   if (!access.ok) {
     return access.response;
   }
