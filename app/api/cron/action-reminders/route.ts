@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { claimDueReminders, completeClaimedReminder, failClaimedReminder } from "../../../lib/server/action-storage";
-import { recipientAllowListBlock, recipientRateLimitBlock } from "../../../lib/server/delivery-guard";
+import { claimDueReminders, completeClaimedReminder, failClaimedReminder } from "../../../../lib/server/action-storage";
+import { recipientAllowListBlock, recipientRateLimitBlock } from "../../../../lib/server/delivery-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
