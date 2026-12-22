@@ -1,14 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
 
-type Month = { month:string; sessions:number; hours:number };\ntype Dashboard = {\n  reliability:{openIssues:number;incidentsMonth:number;downtimeMinutes:number|null;availability:number|null;status:string;telemetryScope:string};
+type Month = { month:string; sessions:number; hours:number };
+type Dashboard = {
+  reliability:{openIssues:number;incidentsMonth:number;downtimeMinutes:number|null;availability:number|null;status:string;telemetryScope:string};
   generatedAt: string;
   health: { application: string; storage: string; aiVoice: string };
-  sessions: { last24Hours: number | null; total: number | null; activeUsers:number|null; monthly:Month[] };\n  licences: { live:number|null; expiring30:number|null; expired:number|null; mrr:number|null; arr:number|null; currency:string; source:string };
+  sessions: { last24Hours: number | null; total: number | null; activeUsers:number|null; monthly:Month[] };
+  licences: { live:number|null; expiring30:number|null; expired:number|null; mrr:number|null; arr:number|null; currency:string; source:string };
   provider: { totalProviderCalls:number; aiCalls:number; voiceCalls:number; failures:number; successRate:number; aiLatencyMs:number; voiceLatencyMs:number; fallbacks:number; providers:Record<string,number> };
   cost: { month:number|null; costPerHour:number|null; grossMargin:number|null; currency:string; status:string; note:string };
 };
-const money=(n:number|null)=>n==null?"Not connected":new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP",maximumFractionDigits:0}).format(n);\nconst Metric=({label,value,sub}:{label:string;value:string|number;sub?:string})=><article className="rounded-2xl border bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className="mt-2 text-3xl font-semibold text-slate-900">{value}</p>{sub&&<p className="mt-2 text-xs text-slate-500">{sub}</p>}</article>;
+const money=(n:number|null)=>n==null?"Not connected":new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP",maximumFractionDigits:0}).format(n);
+const Metric=({label,value,sub}:{label:string;value:string|number;sub?:string})=><article className="rounded-2xl border bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className="mt-2 text-3xl font-semibold text-slate-900">{value}</p>{sub&&<p className="mt-2 text-xs text-slate-500">{sub}</p>}</article>;
 const Health=({label,value}:{label:string;value:string})=><div className="flex items-center justify-between border-b py-3 last:border-0"><span>{label}</span><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium uppercase">{value}</span></div>;
 
 export default function OperationsPage() {
