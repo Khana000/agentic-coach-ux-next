@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 import { draftsFromAgreed, type ActionDraft, type ActionPatch, type ActionStatus, type AgreedAction } from "../action-record";
 import getMongoClient from "../mongodb";
 import type { Identity } from "./identity";
+import { ensureOperationalIndexes } from "./database-indexes";
 
 const COLLECTION = "actions";
 
@@ -49,6 +50,7 @@ export const toPublicAction = (doc: ActionDocument) => ({
 });
 
 const collectionFor = async () => {
+  await ensureOperationalIndexes();
   const client = await getMongoClient();
   return client.db(dbName()).collection<ActionDocument>(COLLECTION);
 };
