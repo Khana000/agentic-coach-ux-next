@@ -482,3 +482,40 @@ test("completed actions are not claimed for scheduled reminders", async () => {
     assert.equal((await claimDueReminders(new Date("2027-01-11T09:00:00.000Z"))).length, 0);
   } finally { __setMongoClientForTests(null); }
 });
+
+test("UAT regression: TED-talk plan transfers exactly once and remains durable through Action Hub edits", async () => {
+  __setMongoClientForTests(createFakeMongo());
+  try {
+    const tedPlan = saveBody({
+      planConfirmed: true,
+      plan: [
+        { id: "ted-1", activity: "Draft an outline of the talk focusing on the readiness wheel", dueDate: "2027-01-31", time: null, durationMinutes: null },
+        { id: "ted-2", activity: "Practise the draft with a trusted colleague and get feedback", dueDate: "2027-02-15", time: null, durationMinutes: null },
+        { id: "ted-3", activity: "Complete a full run-through to build confidence", dueDate: "2027-03-01", time: null, durationMinutes: null }
+      ]
+    });
+    const created = await createSession(request("http://localhost/api/sessions", { method: "POST", json: tedPlan }));
+    assert.equal(created.status, 200);
+    const session = await created.json();
+    let listed = await listActions(request("http://localhost/api/actions"));
+    let body = await listed.json();
+    assert.equal(body.actions.length, 3);
+    assert.equal(body.actions.every((a) => a.sessionId === session.id && a.status === "open"), true);
+    const expected = ["Draft an outline of the talk focusing on the readiness wheel","Practise the draft with a trusted colleague and get feedback","Complete a full run-through to build confidence"].sort();
+    assert.deepEqual(body.actions.map((a) => a.title).sort(), expected);
+    const { saveSessionActions } = await import("../lib/server/action-storage.ts");
+    const identity = { tenantId: "default", userId: "ip:203.0.113.10", role: "USER" };
+    await saveSessionActions(identity, session.id, tedPlan.plan.map((a) => ({ title: a.activity, dueAt: a.dueDate })));
+    listed = await listActions(request("http://localhost/api/actions")); body = await listed.json();
+    assert.equal(body.actions.length, 3);
+    const draft = body.actions.find((a) => a.title.startsWith("Draft an outline"));
+    assert.equal((await updateAction(request("http://localhost/api/actions/" + draft.id, { method: "PATCH", json: { dueAt: "2027-02-02" } }), { params: { id: draft.id } })).status, 200);
+    const rehearsal = body.actions.find((a) => a.title.startsWith("Complete a full run-through"));
+    assert.equal((await updateAction(request("http://localhost/api/actions/" + rehearsal.id, { method: "PATCH", json: { status: "done" } }), { params: { id: rehearsal.id } })).status, 200);
+    const freshBody = await (await listActions(request("http://localhost/api/actions"))).json();
+    assert.equal(freshBody.actions.find((a) => a.id === draft.id).dueAt, "2027-02-02");
+    assert.equal(freshBody.actions.find((a) => a.id === rehearsal.id).status, "done");
+    const strangerBody = await (await listActions(request("http://localhost/api/actions", { ip: "203.0.113.99" }))).json();
+    assert.equal(strangerBody.actions.length, 0);
+  } finally { __setMongoClientForTests(null); }
+});
