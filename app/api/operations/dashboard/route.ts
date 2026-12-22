@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRole } from "../../../../lib/server/access";
 import { operationsMetricSnapshot } from "../../../../lib/server/operations-metrics";
 import getMongoClient from "../../../../lib/mongodb";
+import { ensureOperationalIndexes } from "../../../../lib/server/database-indexes";
 
 export const dynamic = "force-dynamic";
 const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
@@ -14,6 +15,7 @@ export async function GET(request: Request) {
   let totalSessions: number | null = null;
   let storageHealthy = true;
   try {
+    await ensureOperationalIndexes();
     const client = await getMongoClient();
     const collection = client.db(dbName()).collection("sessions");
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
