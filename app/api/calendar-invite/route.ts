@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { DELIVERY_LIMITS, requireAccess } from "../../../lib/server/access";
+import { DELIVERY_LIMITS, enforceDistributedLimit, requireAccess } from "../../../lib/server/access";
 import { beginDelivery, completeDelivery, failDelivery } from "../../../lib/server/delivery-idempotency";
 import { prepareCalendarInvite } from "../../../lib/server/prepare-calendar-invite";
 
 export async function POST(request: Request) {
-  const access = await requireAccess(request, DELIVERY_LIMITS());
+  const access = requireAccess(request);
+  if (access.ok) { const limited = await enforceDistributedLimit(request, access, DELIVERY_LIMITS()); if (limited) return limited; }
   if (!access.ok) {
     return access.response;
   }
