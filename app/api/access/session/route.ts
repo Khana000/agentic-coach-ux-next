@@ -8,7 +8,7 @@ const dbName = () => process.env["MONGO_DB_NAME"]?.trim() || "coaching";
 const COLLECTION = "access_usage";
 
 export async function GET(request: Request) {
-  const access = requireAccess(request);
+  const access = await requireAccess(request);
   if (!access.ok) return access.response;
   const limit = access.identity.maxSessions;
   if (limit === null) return NextResponse.json({ sessionsLimit: null, sessionsUsed: 0, sessionsRemaining: null });
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const access = requireAccess(request);
+  const access = await requireAccess(request);
   if (!access.ok) return access.response;
   const limit = access.identity.maxSessions;
   if (limit === null) return NextResponse.json({ allowed: true, sessionsLimit: null, sessionsUsed: 0, sessionsRemaining: null });
