@@ -4,7 +4,7 @@ import { beginDelivery, completeDelivery, failDelivery } from "../../../lib/serv
 import { prepareCalendarInvite } from "../../../lib/server/prepare-calendar-invite";
 
 export async function POST(request: Request) {
-  const access = requireAccess(request, DELIVERY_LIMITS());
+  const access = await requireAccess(request, DELIVERY_LIMITS());
   if (!access.ok) {
     return access.response;
   }
