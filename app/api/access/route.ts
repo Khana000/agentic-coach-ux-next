@@ -10,6 +10,7 @@ import {
   resolveAccessIdentity
 } from "../../../lib/server/access";
 import { getClientIp, rateLimit } from "../../../lib/server/rate-limit";
+import getMongoClient from "../../../lib/mongodb";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +59,28 @@ export async function POST(request: Request) {
   const identity = resolveAccessIdentity(code);
   if (!identity) {
     return NextResponse.json({ error: "That access code isn\'t valid. Please check it and try again.", code: "invalid_code" }, { status: 401 });
+  }
+  // A limited entitlement must be checked before issuing a fresh access cookie.
+  // Existing authenticated clients can still finish their current session.
+  if (identity.maxSessions !== null) {
+    try {
+      const client = await getMongoClient();
+      const usage = await client.db(process.env["MONGO_DB_NAME"]?.trim() || "coaching")
+        .collection("access_usage").findOne({ tenantId: identity.tenantId, userId: identity.userId });
+      const used = Math.max(0, Number(usage?.sessionsUsed ?? 0));
+      if (used >= identity.maxSessions) {
+        return NextResponse.json(
+          { error: "Your coaching session allowance has been used. Please contact the Agentic Coach team.", code: "session_limit_reached" },
+          { status: 403 }
+        );
+      }
+    } catch (error) {
+      console.error("[access] Could not verify limited entitlement:", error);
+      return NextResponse.json(
+        { error: "Unable to verify your coaching entitlement. Please try again later.", code: "entitlement_unavailable" },
+        { status: 503 }
+      );
+    }
   }
   const { token, maxAge } = createAccessToken(identity);
   const response = NextResponse.json({ authorized: true });
