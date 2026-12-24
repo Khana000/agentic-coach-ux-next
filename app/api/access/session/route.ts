@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
+import { ObjectId } from "mongodb";
 import { requireAccess } from "../../../../lib/server/access";
 import getMongoClient from "../../../../lib/mongodb";
 
@@ -49,7 +51,9 @@ export async function POST(request: Request) {
   }
   if (!current) {
     try {
-      await collection.insertOne({ ...key, sessionsUsed: 1, updatedAt: new Date() });
+      // The same identity always gets the same initial document ID. Concurrent first claims cannot create duplicate quota rows.
+      const usageId = new ObjectId(createHash("sha256").update(JSON.stringify([key.tenantId, key.userId])).digest("hex").slice(0, 24));
+      await collection.insertOne({ _id: usageId, ...key, sessionsUsed: 1, updatedAt: new Date() });
       return NextResponse.json({ allowed: true, sessionsLimit: limit, sessionsUsed: 1, sessionsRemaining: Math.max(0, limit - 1) });
     } catch {
       // Another concurrent request created the usage row; retry through the guarded update.
